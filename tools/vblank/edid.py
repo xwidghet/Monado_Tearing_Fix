@@ -9,6 +9,8 @@ Usage:
                                     (optionally only manufacturer MFG, e.g. VLV;
                                     then exits 1 if there is none)
   edid.py --find MFG --save OUT     copy the first matching EDID to OUT
+  edid.py --state                   every DRM connector: status, enabled,
+                                    dpms, EDID and modes (sysfs, read only)
 
 Covers the base block DTDs, CTA-861 extension DTDs, and DisplayID
 Type I (1.3, tag 0x03) and Type VII (2.0, tag 0x22) detailed timings.
@@ -152,6 +154,28 @@ def closest_mode(modes, period_ns):
     return min(modes, key=lambda m: abs(m.period_ns - period_ns))
 
 
+def read_text(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return "?"
+
+
+def print_drm_state():
+    """Every DRM connector: status, enabled, dpms, EDID summary, modes (sysfs, read only)."""
+    for conn in sorted(glob.glob("/sys/class/drm/card*-*")):
+        if not os.path.exists(os.path.join(conn, "status")):
+            continue
+        with open(os.path.join(conn, "edid"), "rb") as f:
+            edid = f.read()
+        ident = f"{manufacturer(edid)} '{monitor_name(edid)}' {len(edid)} bytes" if len(edid) >= 128 else "no EDID"
+        modes = read_text(os.path.join(conn, "modes")).split()
+        print(f"{os.path.basename(conn)}: status={read_text(os.path.join(conn, 'status'))} "
+              f"enabled={read_text(os.path.join(conn, 'enabled'))} dpms={read_text(os.path.join(conn, 'dpms'))} "
+              f"edid={ident} modes={len(modes)} {' '.join(modes[:4])}")
+
+
 def find_connectors(mfg=None):
     found = []
     for path in sorted(glob.glob("/sys/class/drm/card*-*/edid")):
@@ -166,6 +190,10 @@ def find_connectors(mfg=None):
 
 
 def main(argv):
+    if len(argv) >= 1 and argv[0] == "--state":
+        print_drm_state()
+        return 0
+
     if len(argv) >= 1 and argv[0] == "--find":
         mfg = argv[1] if len(argv) >= 2 and not argv[1].startswith("--") else None
         found = find_connectors(mfg)

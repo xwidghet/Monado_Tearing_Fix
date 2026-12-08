@@ -24,7 +24,6 @@ SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${SRC_DIR}/build"
 SERVICE="${BUILD_DIR}/src/xrt/targets/service/monado-service"
 RUNTIME_JSON="${BUILD_DIR}/openxr_monado-dev.json"
-CLIENT="${VBLANK_CLIENT:-hello_xr -g Vulkan2}"
 LOG_ROOT="${VBLANK_LOG_ROOT:-${SRC_DIR}/vblank-logs}"
 SOCKET="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR not set}/monado_comp_ipc"
 
@@ -56,14 +55,6 @@ fi
 #      sudo setcap cap_sys_nice=p tools/vblank/bin/setpriv-sysnice
 #    Fallback: file caps on monado-service itself (re-apply after every build).
 [ -x "${SERVICE}" ] || die "service not built: ${SERVICE}"
-
-# The Index keeps its DP link and EDID while plugged in, service or not. If
-# the GPU only has NVIDIA's generic fallback EDID (manufacturer NVD) for the
-# HMD connector, direct mode fails with "NVIDIA could not find any HMDs".
-if [ "${VBLANK_SKIP_EDID_CHECK:-0}" != 1 ] && ! python3 -I "${SRC_DIR}/tools/vblank/edid.py" --find VLV > /dev/null; then
-	python3 -I "${SRC_DIR}/tools/vblank/edid.py" --find >&2
-	die "no Index EDID on any connector (see list above); power-cycle the headset, or set VBLANK_SKIP_EDID_CHECK=1"
-fi
 [ -f "${RUNTIME_JSON}" ] || die "runtime manifest missing: ${RUNTIME_JSON}"
 LAUNCHER="${SRC_DIR}/tools/vblank/bin/setpriv-sysnice"
 if [ -x "${LAUNCHER}" ] && getcap "${LAUNCHER}" | grep -q 'cap_sys_nice=p'; then
@@ -89,6 +80,20 @@ for kv in "$@"; do
 	*) die "expected KEY=VALUE argument, got '${kv}'" ;;
 	esac
 done
+CLIENT="${VBLANK_CLIENT:-hello_xr -g Vulkan2}"
+
+# The Index re-plugs its DP link when the service stops. If the GPU then fails
+# to read its EDID, NVIDIA keeps a generic fallback EDID (manufacturer NVD)
+# and direct mode fails with "NVIDIA could not find any HMDs". With
+# LH_EDID_RECOVER=1 the service makes the HMD re-plug again at startup.
+if [ "${VBLANK_SKIP_EDID_CHECK:-0}" != 1 ] && ! python3 -I "${SRC_DIR}/tools/vblank/edid.py" --find VLV > /dev/null; then
+	python3 -I "${SRC_DIR}/tools/vblank/edid.py" --state >&2
+	if [ "${LH_EDID_RECOVER:-0}" -ge 1 ]; then
+		echo "run.sh: no Index EDID on the HMD connector; LH_EDID_RECOVER=${LH_EDID_RECOVER} will re-plug the HMD" >&2
+	else
+		die "no Index EDID on the HMD connector (see above); set LH_EDID_RECOVER=1 or VBLANK_SKIP_EDID_CHECK=1"
+	fi
+fi
 
 RUN_DIR="${LOG_ROOT}/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "${RUN_DIR}"

@@ -222,7 +222,38 @@ the unwrap-fit "drift" numbers are jitter, not a scroll.
   (saved as `20261208-020318/dp3-edid.bin`). Normally DP-3 has the Index's 256 byte `VLV`
   EDID, including between runs with no service running (seen at 01:27).
 - Reading: HPD says a sink is connected but the EDID read failed, so the NVIDIA driver uses
-  a fallback EDID, and VK_KHR_display has nothing that matches an HMD. Nothing in Monado's
-  env can fix that; it is the headset/link/driver state. Kernel log has no entries.
-- The previous good run ended ~01:53, so the link broke while the headset sat unused.
-- `run.sh` now refuses to start without a `VLV` EDID (override `VBLANK_SKIP_EDID_CHECK=1`).
+  a fallback EDID, and VK_KHR_display has nothing that matches an HMD. Kernel log has no
+  entries. KWin also lost the connector's non-desktop flag and lit DP-3 up as a 640x480
+  desktop output (the main display blanking briefly); `kscreen-doctor output.DP-3.disable`
+  stored "disabled" for that fallback output.
+
+### Cause and software fix (2026-12-08 02:21-02:28)
+- `drm_watch.py` (sysfs poll, 100 ms) shows the Index **drops and re-establishes its DP link
+  every time the service exits** (~1.5-2 s disconnected), and on every video config change.
+  Each re-plug makes the GPU read the EDID again; when that read fails, the NVD fallback
+  sticks until the next re-plug. The bad state seen at 02:01 came from such an exit.
+- The lighthouse driver's `SelectVideoConfig` picks one of the HMD's 5 EDIDs (9 = 80 Hz,
+  4 = 90, 10 = 120, 11 = 144 solo; 5 = combined) plus an HDCP 1.4 legacy flag, from
+  settings Monado's shim answered 0/false for. If the choice differs from the HMD's current
+  one it calls `SetVideoConfig`, and the HMD re-plugs. The HMD remembers its config across
+  sessions. (It then waits ~10 s for "Direct Mode Display" and logs error 1807; harmless,
+  Monado doesn't answer whatever it polls.)
+- Run `20261208-022112` with `driver_lighthouse/forceSoloEdid=1`: DP-3 went NVD -> none ->
+  **VLV** in 1.8 s; headset LED green, displays on. No power cycle.
+- Fix, in the `steamvr_lh` settings shim (a driver: deliberate exception to the "compositor
+  only" rule, env-gated, off by default):
+  - `LH_SETTINGS="section/key=value;..."` overrides driver settings. Used to pin
+    `driver_lighthouse/forceSoloEdid=1;steamvr/preferredRefreshRate=120` = edid 10, a
+    120 Hz-only EDID (period 8.332014 ms), which replaces `XRT_COMPOSITOR_DESIRED_MODE=2`.
+  - `LH_EDID_RECOVER=1`: the shim reads the HMD's current config from the driver's
+    `Current VideoMode EdidId=.. HDCP14LegacyCompat=..` log line. If no DRM connector has a
+    `VLV` EDID it answers the HDCP 1.4 legacy flag inverted, so the HMD re-plugs with the
+    same EDID and refresh rate. Otherwise it keeps the current flag (no needless re-plug).
+    `=2` forces the flip (testing).
+- Verified: forced flip (`-022714`): 0 -> 1, re-plug, VLV back, 120 Hz, present OK.
+  Normal start (`-022807`): "no change needed", no re-plug at start, hello_xr at 120 Hz
+  (FPO period 8332131 ns, frame interval p50 8332.9 us, 0 present-wait failures) with the
+  HDCP legacy flag on.
+- Remaining: a re-plug can itself fail the EDID read; then that session still has no HMD and
+  the next service start flips again. Not yet seen in practice.
+- `run.sh` checks for a `VLV` EDID; without one it continues if `LH_EDID_RECOVER>=1`.

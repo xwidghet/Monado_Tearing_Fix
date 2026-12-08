@@ -29,3 +29,12 @@ export LH_DISCOVER_WAIT_MS=15000
 # Envision adds these at launch for lighthouse_driver = "SteamVR".
 export LH_DRIVER=steamvr
 export STEAMVR_LH_ENABLE=1
+
+# Fork additions, not in the Envision profile.
+# Pin the HMD to its 120 Hz-only EDID (edid_id 10). It has a single mode, so
+# XRT_COMPOSITOR_DESIRED_MODE is not needed (index 2 would only log an error).
+export LH_SETTINGS="driver_lighthouse/forceSoloEdid=1;steamvr/preferredRefreshRate=120"
+unset XRT_COMPOSITOR_DESIRED_MODE
+# If the GPU only has NVIDIA's fallback EDID for the HMD, make the HMD re-plug
+# its display link at startup (see NOTES.md, "Headset init failure").
+export LH_EDID_RECOVER=1
