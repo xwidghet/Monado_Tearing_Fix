@@ -471,6 +471,282 @@ do_update_timings_vblank_thread(struct comp_target_swapchain *cts)
 	}
 }
 
+/*
+ *
+ * VK_EXT_present_timing, opt-in with XRT_COMPOSITOR_PRESENT_TIMING (stage
+ * times for the vblank log) or XRT_COMPOSITOR_VBLANK_LOCK (timed flips).
+ *
+ */
+
+#ifdef VK_EXT_present_timing
+
+//! Results the driver keeps for us, drained every frame.
+#define PRESENT_TIMING_QUEUE_SIZE 16
+//! Recalibrate a non-monotonic driver time domain this often, in frames.
+#define PRESENT_TIMING_CALIB_FRAMES 64
+
+//! Frames each offset is held for by XRT_COMPOSITOR_FLIP_OFFSET_SWEEP_US.
+#define FLIP_OFFSET_SWEEP_FRAMES 60
+
+DEBUG_GET_ONCE_NUM_OPTION(flip_offset_sweep_us, "XRT_COMPOSITOR_FLIP_OFFSET_SWEEP_US", 0)
+
+/*!
+ * Flip time relative to the desired present time, which the display control
+ * pacer puts on the vblank event, the start of vertical blanking.
+ *
+ * Early in blanking is best: a late flip (a stalled submit or present) still
+ * has the rest of blanking to land in, while an early one can only miss by
+ * the pacer's jitter (tens of us) and then tears in the last rows.
+ *
+ * The sweep is a measurement aid: it steps the offset through
+ * [-period / 4, period / 2) around the configured offset, which keeps the held
+ * flip ahead of the next frame's wake up, so one run shows how the driver
+ * responds at nearly every phase of the frame.
+ */
+static int64_t
+present_timing_target_offset_ns(struct comp_target_swapchain *cts)
+{
+	int64_t offset_ns = cts->base.c->settings.flip_offset_ns;
+	int64_t step_ns = debug_get_num_option_flip_offset_sweep_us() * 1000;
+	int64_t period_ns = cts->base.c->frame_interval_ns;
+
+	if (step_ns <= 0 || period_ns <= 0) {
+		return offset_ns;
+	}
+
+	int64_t steps = ((period_ns * 3) / 4) / step_ns;
+	if (steps < 1) {
+		return offset_ns;
+	}
+
+	int64_t step = (cts->current_frame_id / FLIP_OFFSET_SWEEP_FRAMES) % steps;
+	return offset_ns - period_ns / 4 + step * step_ns;
+}
+
+static const char *
+time_domain_str(VkTimeDomainKHR domain)
+{
+	switch (domain) {
+	case VK_TIME_DOMAIN_DEVICE_KHR: return "DEVICE";
+	case VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR: return "CLOCK_MONOTONIC";
+	case VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_KHR: return "CLOCK_MONOTONIC_RAW";
+	case VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_KHR: return "QUERY_PERFORMANCE_COUNTER";
+	case VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT: return "PRESENT_STAGE_LOCAL";
+	case VK_TIME_DOMAIN_SWAPCHAIN_LOCAL_EXT: return "SWAPCHAIN_LOCAL";
+	default: return "?";
+	}
+}
+
+static void
+present_timing_calibrate(struct comp_target_swapchain *cts)
+{
+	struct vk_bundle *vk = get_vk(cts);
+	VkTimeDomainKHR domain = (VkTimeDomainKHR)cts->present_timing.time_domain;
+
+	if (domain == VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR) {
+		cts->present_timing.to_monotonic_ns = 0;
+		return;
+	}
+
+	VkSwapchainCalibratedTimestampInfoEXT swapchain_info = {
+	    .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CALIBRATED_TIMESTAMP_INFO_EXT,
+	    .swapchain = cts->swapchain.handle,
+	    .presentStage = VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT,
+	    .timeDomainId = cts->present_timing.time_domain_id,
+	};
+
+	// Converting zero gives the offset from the driver domain to the host clock.
+	uint64_t zero = 0;
+	VkResult ret = vk_convert_swapchain_timestamps_to_host(vk, domain, &swapchain_info, 1, &zero);
+	if (ret != VK_SUCCESS) {
+		COMP_ERROR(cts->base.c, "Present timing: calibrating %s failed: %s", time_domain_str(domain),
+		           vk_str_result(ret));
+		return;
+	}
+
+	cts->present_timing.to_monotonic_ns = (int64_t)zero;
+	log_frame_event(cts, cts->current_frame_id, COMP_VBLANK_LOG_PT_CALIB, os_monotonic_get_ns(),
+	                cts->present_timing.to_monotonic_ns);
+}
+
+static void
+present_timing_update_domains(struct comp_target_swapchain *cts)
+{
+	struct vk_bundle *vk = get_vk(cts);
+
+	VkTimeDomainKHR domains[8];
+	uint64_t ids[8];
+	VkSwapchainTimeDomainPropertiesEXT props = {
+	    .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_TIME_DOMAIN_PROPERTIES_EXT,
+	    .timeDomainCount = ARRAY_SIZE(domains),
+	    .pTimeDomains = domains,
+	    .pTimeDomainIds = ids,
+	};
+	uint64_t counter = 0;
+
+	VkResult ret = vk->vkGetSwapchainTimeDomainPropertiesEXT(vk->device, cts->swapchain.handle, &props, &counter);
+	if (ret != VK_SUCCESS && ret != VK_INCOMPLETE) {
+		COMP_ERROR(cts->base.c, "vkGetSwapchainTimeDomainPropertiesEXT: %s", vk_str_result(ret));
+		return;
+	}
+
+	// Prefer the clock Monado uses, then the per stage clock, then whatever there is.
+	uint32_t best = 0;
+	int best_rank = -1;
+	for (uint32_t i = 0; i < props.timeDomainCount && i < ARRAY_SIZE(domains); i++) {
+		int rank = 0;
+		switch (domains[i]) {
+		case VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR: rank = 3; break;
+		case VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT: rank = 2; break;
+		case VK_TIME_DOMAIN_SWAPCHAIN_LOCAL_EXT: rank = 1; break;
+		default: rank = 0; break;
+		}
+		COMP_INFO(cts->base.c, "Present timing: time domain %s id %" PRIu64, time_domain_str(domains[i]),
+		          ids[i]);
+		if (rank > best_rank) {
+			best_rank = rank;
+			best = i;
+		}
+	}
+
+	if (best_rank < 0) {
+		COMP_ERROR(cts->base.c, "Present timing: no time domains, disabling");
+		cts->present_timing.enabled = false;
+		return;
+	}
+
+	cts->present_timing.time_domain = (int32_t)domains[best];
+	cts->present_timing.time_domain_id = ids[best];
+	cts->present_timing.domains_counter = counter;
+	COMP_INFO(cts->base.c, "Present timing: using time domain %s", time_domain_str(domains[best]));
+
+	present_timing_calibrate(cts);
+}
+
+static void
+present_timing_update_properties(struct comp_target_swapchain *cts)
+{
+	struct vk_bundle *vk = get_vk(cts);
+
+	VkSwapchainTimingPropertiesEXT props = {
+	    .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_TIMING_PROPERTIES_EXT,
+	};
+	uint64_t counter = 0;
+
+	VkResult ret = vk->vkGetSwapchainTimingPropertiesEXT(vk->device, cts->swapchain.handle, &props, &counter);
+	if (ret == VK_NOT_READY) {
+		return; // Not known yet, the counter changes when it is.
+	}
+	if (ret != VK_SUCCESS) {
+		COMP_ERROR(cts->base.c, "vkGetSwapchainTimingPropertiesEXT: %s", vk_str_result(ret));
+		return;
+	}
+
+	cts->present_timing.timing_counter = counter;
+	COMP_INFO(cts->base.c, "Present timing: refreshDuration %" PRIu64 " ns, refreshInterval %" PRIu64 " ns",
+	          props.refreshDuration, props.refreshInterval);
+	log_frame_event(cts, cts->current_frame_id, COMP_VBLANK_LOG_PT_REFRESH, (int64_t)props.refreshDuration,
+	                (int64_t)props.refreshInterval);
+}
+
+//! After the swapchain is created with VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT.
+static void
+present_timing_setup(struct comp_target_swapchain *cts)
+{
+	struct vk_bundle *vk = get_vk(cts);
+
+	if (!cts->present_timing.enabled) {
+		return;
+	}
+
+	VkResult ret =
+	    vk->vkSetSwapchainPresentTimingQueueSizeEXT(vk->device, cts->swapchain.handle, PRESENT_TIMING_QUEUE_SIZE);
+	if (ret != VK_SUCCESS) {
+		COMP_ERROR(cts->base.c, "vkSetSwapchainPresentTimingQueueSizeEXT: %s, disabling present timing",
+		           vk_str_result(ret));
+		cts->present_timing.enabled = false;
+		return;
+	}
+
+	present_timing_update_domains(cts);
+	present_timing_update_properties(cts);
+}
+
+static void
+present_timing_log_stage(struct comp_target_swapchain *cts, uint64_t present_id, const VkPresentStageTimeEXT *st)
+{
+	enum comp_vblank_log_event event;
+	switch (st->stage) {
+	case VK_PRESENT_STAGE_QUEUE_OPERATIONS_END_BIT_EXT: event = COMP_VBLANK_LOG_PT_QUEUE_END; break;
+	case VK_PRESENT_STAGE_REQUEST_DEQUEUED_BIT_EXT: event = COMP_VBLANK_LOG_PT_DEQUEUED; break;
+	case VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT: event = COMP_VBLANK_LOG_PT_FIRST_PIXEL_OUT; break;
+	case VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_VISIBLE_BIT_EXT: event = COMP_VBLANK_LOG_PT_FIRST_PIXEL_VIS; break;
+	default: return;
+	}
+
+	int64_t t_ns = (int64_t)st->time + cts->present_timing.to_monotonic_ns;
+	log_frame_event(cts, (int64_t)present_id, event, t_ns, (int64_t)st->time);
+}
+
+//! Fetch finished results, the queue must not fill up or presents fail.
+static void
+present_timing_drain(struct comp_target_swapchain *cts)
+{
+	struct vk_bundle *vk = get_vk(cts);
+
+	if (!cts->present_timing.enabled) {
+		return;
+	}
+
+	if ((cts->current_frame_id % PRESENT_TIMING_CALIB_FRAMES) == 0 &&
+	    cts->present_timing.time_domain != VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR) {
+		present_timing_calibrate(cts);
+	}
+
+	VkPresentStageTimeEXT stages[PRESENT_TIMING_QUEUE_SIZE][4];
+	VkPastPresentationTimingEXT timings[PRESENT_TIMING_QUEUE_SIZE];
+	for (uint32_t i = 0; i < PRESENT_TIMING_QUEUE_SIZE; i++) {
+		timings[i] = (VkPastPresentationTimingEXT){
+		    .sType = VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_EXT,
+		    .presentStageCount = ARRAY_SIZE(stages[i]),
+		    .pPresentStages = stages[i],
+		};
+	}
+
+	VkPastPresentationTimingPropertiesEXT props = {
+	    .sType = VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_PROPERTIES_EXT,
+	    .presentationTimingCount = PRESENT_TIMING_QUEUE_SIZE,
+	    .pPresentationTimings = timings,
+	};
+	VkPastPresentationTimingInfoEXT info = {
+	    .sType = VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_INFO_EXT,
+	    .flags = 0,
+	    .swapchain = cts->swapchain.handle,
+	};
+
+	VkResult ret = vk->vkGetPastPresentationTimingEXT(vk->device, &info, &props);
+	if (ret != VK_SUCCESS && ret != VK_INCOMPLETE) {
+		COMP_ERROR(cts->base.c, "vkGetPastPresentationTimingEXT: %s", vk_str_result(ret));
+		return;
+	}
+
+	for (uint32_t i = 0; i < props.presentationTimingCount && i < PRESENT_TIMING_QUEUE_SIZE; i++) {
+		const VkPastPresentationTimingEXT *t = &timings[i];
+		for (uint32_t s = 0; s < t->presentStageCount && s < ARRAY_SIZE(stages[i]); s++) {
+			present_timing_log_stage(cts, t->presentId, &t->pPresentStages[s]);
+		}
+	}
+
+	if (props.timeDomainsCounter != cts->present_timing.domains_counter) {
+		present_timing_update_domains(cts);
+	}
+	if (props.timingPropertiesCounter != cts->present_timing.timing_counter) {
+		present_timing_update_properties(cts);
+	}
+}
+
+#endif // VK_EXT_present_timing
+
 #if defined(VK_EXT_display_surface_counter) && defined(VK_EXT_display_control)
 static bool
 check_surface_counter_caps(struct comp_target *ct, struct vk_bundle *vk, struct comp_target_swapchain *cts)
@@ -868,6 +1144,22 @@ comp_target_swapchain_create_images(struct comp_target *ct,
 	cts->surface.present_wait2_supported =
 	    vk->features.present_wait2 && info.present_wait2_caps.presentWait2Supported;
 #endif
+#ifdef VK_EXT_present_timing
+	// Only possible if XRT_COMPOSITOR_PRESENT_TIMING or XRT_COMPOSITOR_VBLANK_LOCK enabled the extension.
+	cts->present_timing.enabled = vk->features.present_timing && cts->surface.present_id2_supported &&
+	                              info.present_timing_caps.presentTimingSupported;
+	cts->present_timing.stages = info.present_timing_caps.presentStageQueries;
+	cts->present_timing.absolute_supported =
+	    vk->features.present_at_absolute_time && info.present_timing_caps.presentAtAbsoluteTimeSupported;
+	if (vk->has_EXT_present_timing) {
+		COMP_INFO(ct->c,
+		          "Present timing: feature %d, surface supported %d, absolute %d, relative %d, stages 0x%x",
+		          vk->features.present_timing, info.present_timing_caps.presentTimingSupported,
+		          info.present_timing_caps.presentAtAbsoluteTimeSupported,
+		          info.present_timing_caps.presentAtRelativeTimeSupported,
+		          info.present_timing_caps.presentStageQueries);
+	}
+#endif
 
 	// If we have the present wait extension, mark it as supported now
 	ct->wait_for_present_supported =
@@ -991,6 +1283,12 @@ comp_target_swapchain_create_images(struct comp_target *ct,
 	}
 #endif
 
+#ifdef VK_EXT_present_timing
+	if (cts->present_timing.enabled) {
+		swapchain_info.flags |= VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT;
+	}
+#endif
+
 #if defined(VK_EXT_display_surface_counter) && defined(VK_EXT_display_control)
 	// Timing log only: the vblank counter must be requested at swapchain creation.
 	VkSwapchainCounterCreateInfoEXT counter_info = {
@@ -1023,6 +1321,10 @@ comp_target_swapchain_create_images(struct comp_target *ct,
 	}
 
 	VK_NAME_SWAPCHAIN(vk, cts->swapchain.handle, "comp_target_swapchain swapchain");
+
+#ifdef VK_EXT_present_timing
+	present_timing_setup(cts);
+#endif
 
 
 	/*
@@ -1069,11 +1371,37 @@ comp_target_swapchain_create_images(struct comp_target *ct,
 	}
 #endif
 
+#ifdef VK_EXT_present_timing
+	/*
+	 * The flip time is relative to the desired present time, which the pacer
+	 * only puts on the start of blanking when it gets the vblank events.
+	 */
+	cts->present_timing.vblank_lock = false;
+	if (ct->c->settings.vblank_lock) {
+		if (cts->present_timing.enabled && cts->present_timing.absolute_supported &&
+		    cts->vblank.thread_running) {
+			cts->present_timing.vblank_lock = true;
+			COMP_INFO(ct->c, "Vblank lock: flips land %" PRId64 " us after blanking starts",
+			          ct->c->settings.flip_offset_ns / 1000);
+		} else {
+			COMP_WARN(ct->c,
+			          "XRT_COMPOSITOR_VBLANK_LOCK needs VK_EXT_present_timing with absolute present times "
+			          "and the vblank event thread (present timing %d, absolute %d, vblank thread %d), "
+			          "not enabled",
+			          cts->present_timing.enabled, cts->present_timing.absolute_supported,
+			          cts->vblank.thread_running);
+		}
+	}
+#endif
+
 	ensure_pacer(cts, use_display_timing_if_available);
 
 	if (cts->vblank_log.log != NULL) {
 		struct comp_vblank_log *log = cts->vblank_log.log;
 		comp_vblank_log_meta(log, "swapchain_created_ns=%" PRId64, os_monotonic_get_ns());
+		// Back to back clock pair, to line the log up with wall clock tools.
+		comp_vblank_log_meta(log, "clock_pair_ns=%" PRId64 " %" PRId64, os_monotonic_get_ns(),
+		                     os_realtime_get_ns());
 		comp_vblank_log_meta(log, "frame_interval_ns=%" PRId64, ct->c->frame_interval_ns);
 		comp_vblank_log_meta(log, "present_mode=%s", vk_str_present_mode(cts->present_mode));
 		comp_vblank_log_meta(log, "image_count=%u", cts->base.image_count);
@@ -1085,6 +1413,12 @@ comp_target_swapchain_create_images(struct comp_target *ct,
 		comp_vblank_log_meta(log, "display_control=%d", vk->has_EXT_display_control);
 		comp_vblank_log_meta(log, "pacer_vblank_thread=%d", cts->vblank.thread_running);
 		comp_vblank_log_meta(log, "log_vblank_thread=%d", cts->vblank_log.thread_running);
+		comp_vblank_log_meta(log, "present_timing=%d", cts->present_timing.enabled);
+		comp_vblank_log_meta(log, "present_timing_stages=0x%x", cts->present_timing.stages);
+		comp_vblank_log_meta(log, "present_timing_absolute=%d", cts->present_timing.absolute_supported);
+		comp_vblank_log_meta(log, "present_timing_time_domain=%d", cts->present_timing.time_domain);
+		comp_vblank_log_meta(log, "vblank_lock=%d", cts->present_timing.vblank_lock);
+		comp_vblank_log_meta(log, "flip_offset_ns=%" PRId64, ct->c->settings.flip_offset_ns);
 	}
 
 	// Done now.
@@ -1220,6 +1554,31 @@ comp_target_swapchain_present(struct comp_target *ct,
 	}
 #endif
 
+
+#ifdef VK_EXT_present_timing
+	VkPresentTimingInfoEXT pt_info = {
+	    .sType = VK_STRUCTURE_TYPE_PRESENT_TIMING_INFO_EXT,
+	    .timeDomainId = cts->present_timing.time_domain_id,
+	    .presentStageQueries = cts->present_timing.stages,
+	};
+	VkPresentTimingsInfoEXT pt_infos = {
+	    .sType = VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT,
+	    .swapchainCount = 1,
+	    .pTimingInfos = &pt_info,
+	};
+
+	if (cts->present_timing.enabled) {
+		// Let the driver time the flip, so it lands in vertical blanking.
+		if (cts->present_timing.vblank_lock && desired_present_time_ns > 0) {
+			int64_t target_ns = desired_present_time_ns + present_timing_target_offset_ns(cts);
+			pt_info.targetTime = (uint64_t)(target_ns - cts->present_timing.to_monotonic_ns);
+			pt_info.targetTimeDomainPresentStage = VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT;
+			log_frame_event(cts, cts->current_frame_id, COMP_VBLANK_LOG_PT_TARGET, target_ns,
+			                (int64_t)pt_info.targetTime);
+		}
+		vk_append_to_pnext_chain((VkBaseInStructure *)&present_info, (VkBaseInStructure *)&pt_infos);
+	}
+#endif
 
 	// Need to take the queue lock for present.
 	vk_queue_lock(present_queue);
@@ -1429,6 +1788,9 @@ comp_target_swapchain_update_timings(struct comp_target *ct)
 
 	do_update_timings_google_display_timing(cts);
 	do_update_timings_vblank_thread(cts);
+#ifdef VK_EXT_present_timing
+	present_timing_drain(cts);
+#endif
 
 	return VK_SUCCESS;
 }

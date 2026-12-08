@@ -86,6 +86,13 @@ static const char *event_names[COMP_VBLANK_LOG_EVENT_COUNT] = {
     [COMP_VBLANK_LOG_PACER_VBLANK] = "pacer_vblank",
     [COMP_VBLANK_LOG_GPU_START] = "gpu_start",
     [COMP_VBLANK_LOG_GPU_END] = "gpu_end",
+    [COMP_VBLANK_LOG_PT_QUEUE_END] = "pt_queue_end",
+    [COMP_VBLANK_LOG_PT_DEQUEUED] = "pt_dequeued",
+    [COMP_VBLANK_LOG_PT_FIRST_PIXEL_OUT] = "pt_first_pixel_out",
+    [COMP_VBLANK_LOG_PT_FIRST_PIXEL_VIS] = "pt_first_pixel_visible",
+    [COMP_VBLANK_LOG_PT_TARGET] = "pt_target",
+    [COMP_VBLANK_LOG_PT_REFRESH] = "pt_refresh",
+    [COMP_VBLANK_LOG_PT_CALIB] = "pt_calib",
     [COMP_VBLANK_LOG_FPO] = "fpo",
     [COMP_VBLANK_LOG_FPO_ERROR] = "fpo_error",
 };

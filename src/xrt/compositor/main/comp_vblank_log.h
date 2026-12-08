@@ -66,6 +66,15 @@ enum comp_vblank_log_event
 	COMP_VBLANK_LOG_GPU_START,    //!< t: GPU start, value: when reported.
 	COMP_VBLANK_LOG_GPU_END,      //!< t: GPU end, value: when reported.
 
+	// VK_EXT_present_timing results, frames stream, frame_id is the present id.
+	COMP_VBLANK_LOG_PT_QUEUE_END,       //!< t: stage time (monotonic), value: raw driver time.
+	COMP_VBLANK_LOG_PT_DEQUEUED,        //!< t: stage time (monotonic), value: raw driver time.
+	COMP_VBLANK_LOG_PT_FIRST_PIXEL_OUT, //!< t: stage time (monotonic), value: raw driver time.
+	COMP_VBLANK_LOG_PT_FIRST_PIXEL_VIS, //!< t: stage time (monotonic), value: raw driver time.
+	COMP_VBLANK_LOG_PT_TARGET,          //!< t: target time sent (monotonic), value: raw target time.
+	COMP_VBLANK_LOG_PT_REFRESH,         //!< t: refreshDuration, value: refreshInterval.
+	COMP_VBLANK_LOG_PT_CALIB,           //!< t: when, value: driver time domain to monotonic offset.
+
 	// Vblank stream, frame_id column holds the event sequence number.
 	COMP_VBLANK_LOG_FPO,       //!< t: first pixel out wake, value: when registered.
 	COMP_VBLANK_LOG_FPO_ERROR, //!< t: when failed, value: VkResult.

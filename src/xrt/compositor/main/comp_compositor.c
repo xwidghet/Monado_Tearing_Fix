@@ -93,6 +93,7 @@
 #define WINDOW_TITLE "Monado"
 
 DEBUG_GET_ONCE_BOOL_OPTION(disable_deferred, "XRT_COMPOSITOR_DISABLE_DEFERRED", false)
+DEBUG_GET_ONCE_BOOL_OPTION(present_timing, "XRT_COMPOSITOR_PRESENT_TIMING", false)
 
 
 /*
@@ -757,6 +758,13 @@ compositor_init_vulkan(struct comp_compositor *c)
 	    optional_device_ext_builder,                         //
 	    c->target_factory->optional_device_extensions,       //
 	    c->target_factory->optional_device_extension_count); //
+
+#ifdef VK_EXT_present_timing
+	// Opt-in, so that without it the device is created exactly as before.
+	if (debug_get_bool_option_present_timing() || c->settings.vblank_lock) {
+		u_extension_list_builder_append(optional_device_ext_builder, VK_EXT_PRESENT_TIMING_EXTENSION_NAME);
+	}
+#endif
 
 	// Consumes the builder and returns a new list.
 	struct u_extension_list *required_device_ext_list =

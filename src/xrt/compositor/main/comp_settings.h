@@ -108,6 +108,17 @@ struct comp_settings
 
 	//! Try to choose the mode with this index for direct mode
 	int desired_mode;
+
+	/*!
+	 * Time every flip to land a fixed time after vertical blanking starts,
+	 * using VK_EXT_present_timing absolute present times. For drivers that
+	 * flip without waiting for vblank (seen on NVIDIA with VRR capable
+	 * heads), where FIFO alone tears. Off: presentation is unchanged.
+	 */
+	bool vblank_lock;
+
+	//! With @ref vblank_lock, how long after blanking starts the flip lands.
+	int64_t flip_offset_ns;
 };
 
 /*!

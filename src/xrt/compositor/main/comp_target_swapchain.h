@@ -140,6 +140,37 @@ struct comp_target_swapchain
 	} vblank_log;
 
 	/*!
+	 * VK_EXT_present_timing feedback and absolute present times, only when
+	 * `XRT_COMPOSITOR_PRESENT_TIMING` or `XRT_COMPOSITOR_VBLANK_LOCK` enabled
+	 * the extension and the surface supports it. Main compositor thread only.
+	 */
+	struct
+	{
+		//! The swapchain was created with present timing.
+		bool enabled;
+
+		//! Present stages the surface reports, VkPresentStageFlagsEXT.
+		uint32_t stages;
+
+		//! The surface can present at an absolute time.
+		bool absolute_supported;
+
+		//! Time domain (VkTimeDomainKHR) and id the results are in.
+		int32_t time_domain;
+		uint64_t time_domain_id;
+
+		//! Added to a result time to get CLOCK_MONOTONIC ns.
+		int64_t to_monotonic_ns;
+
+		//! Driver counters, change when the properties do.
+		uint64_t timing_counter;
+		uint64_t domains_counter;
+
+		//! Flips are timed to land in vertical blanking (comp_settings::vblank_lock).
+		bool vblank_lock;
+	} present_timing;
+
+	/*!
 	 * We print swapchain info as INFO the first time we create a
 	 * VkSWapchain, this keeps track if we have done it.
 	 */

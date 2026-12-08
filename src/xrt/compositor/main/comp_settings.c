@@ -37,6 +37,8 @@ DEBUG_GET_ONCE_BOOL_OPTION(xcb_fullscreen, "XRT_COMPOSITOR_XCB_FULLSCREEN", fals
 DEBUG_GET_ONCE_NUM_OPTION(xcb_display, "XRT_COMPOSITOR_XCB_DISPLAY", -1)
 DEBUG_GET_ONCE_NUM_OPTION(default_framerate, "XRT_COMPOSITOR_DEFAULT_FRAMERATE", 60)
 DEBUG_GET_ONCE_BOOL_OPTION(compute, "XRT_COMPOSITOR_COMPUTE", USE_COMPUTE_DEFAULT)
+DEBUG_GET_ONCE_BOOL_OPTION(vblank_lock, "XRT_COMPOSITOR_VBLANK_LOCK", false)
+DEBUG_GET_ONCE_NUM_OPTION(flip_offset_us, "XRT_COMPOSITOR_FLIP_OFFSET_US", 150)
 // clang-format on
 
 static inline void
@@ -174,6 +176,8 @@ comp_settings_init(struct comp_settings *s, struct xrt_device *xdev)
 	s->client_gpu_index = debug_get_num_option_force_client_gpu_index();
 	s->desired_mode = debug_get_num_option_desired_mode();
 	s->viewport_scale = debug_get_num_option_scale_percentage() / 100.0;
+	s->vblank_lock = debug_get_bool_option_vblank_lock();
+	s->flip_offset_ns = debug_get_num_option_flip_offset_us() * 1000;
 
 
 	s->nvidia_display = debug_get_option_nvidia_display();
