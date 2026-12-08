@@ -33,8 +33,8 @@ Wasting my time fixing an issue that shouldn't exist.
 **Will You Submit A Pull Request?**
 No. If the Monado maintainers want it, they can come take it.
 
-**Did you use AI for this?**
-If you were a competent programmer suitible for working on code the runs on Linux and using git, maybe you would be able to tell by reading the code.
+**End**
+I've left all of the documents and tools Claude made in the Repo. As Monado is open source, what was used to generate these changes are also open source.
 
 # Monado - XR Runtime (XRT)
 
