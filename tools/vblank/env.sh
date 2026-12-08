@@ -35,6 +35,6 @@ export STEAMVR_LH_ENABLE=1
 # XRT_COMPOSITOR_DESIRED_MODE is not needed (index 2 would only log an error).
 export LH_SETTINGS="driver_lighthouse/forceSoloEdid=1;steamvr/preferredRefreshRate=120"
 unset XRT_COMPOSITOR_DESIRED_MODE
-# If the GPU only has NVIDIA's fallback EDID for the HMD, make the HMD re-plug
-# its display link at startup (see NOTES.md, "Headset init failure").
-export LH_EDID_RECOVER=1
+# LH_EDID_RECOVER defaults to 1: if the GPU only has NVIDIA's fallback EDID for
+# the HMD, the service makes the HMD re-plug its display link at startup (see
+# NOTES.md, "Headset init failure").

@@ -36,9 +36,9 @@ DEBUG_GET_ONCE_OPTION(lh_settings, "LH_SETTINGS", nullptr)
  * the link comes up again. Any video config change makes the HMD re-plug, so flip the HDCP 1.4 legacy flag, which
  * leaves the EDID and refresh rate as they are.
  *
- * 0: off, 1: when no DRM connector has a Valve EDID, 2: always (testing).
+ * 0: off, 1 (default): when no DRM connector has a Valve EDID, 2: always (testing).
  */
-DEBUG_GET_ONCE_NUM_OPTION(lh_edid_recover, "LH_EDID_RECOVER", 0)
+DEBUG_GET_ONCE_NUM_OPTION(lh_edid_recover, "LH_EDID_RECOVER", 1)
 
 using xrt::auxiliary::util::json::JSONNode;
 

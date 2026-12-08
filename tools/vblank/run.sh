@@ -85,11 +85,11 @@ CLIENT="${VBLANK_CLIENT:-hello_xr -g Vulkan2}"
 # The Index re-plugs its DP link when the service stops. If the GPU then fails
 # to read its EDID, NVIDIA keeps a generic fallback EDID (manufacturer NVD)
 # and direct mode fails with "NVIDIA could not find any HMDs". With
-# LH_EDID_RECOVER=1 the service makes the HMD re-plug again at startup.
+# LH_EDID_RECOVER (default 1) the service makes the HMD re-plug again at startup.
 if [ "${VBLANK_SKIP_EDID_CHECK:-0}" != 1 ] && ! python3 -I "${SRC_DIR}/tools/vblank/edid.py" --find VLV > /dev/null; then
 	python3 -I "${SRC_DIR}/tools/vblank/edid.py" --state >&2
-	if [ "${LH_EDID_RECOVER:-0}" -ge 1 ]; then
-		echo "run.sh: no Index EDID on the HMD connector; LH_EDID_RECOVER=${LH_EDID_RECOVER} will re-plug the HMD" >&2
+	if [ "${LH_EDID_RECOVER:-1}" -ge 1 ]; then
+		echo "run.sh: no Index EDID on the HMD connector; LH_EDID_RECOVER will re-plug the HMD" >&2
 	else
 		die "no Index EDID on the HMD connector (see above); set LH_EDID_RECOVER=1 or VBLANK_SKIP_EDID_CHECK=1"
 	fi

@@ -241,7 +241,8 @@ the unwrap-fit "drift" numbers are jitter, not a scroll.
 - Run `20261208-022112` with `driver_lighthouse/forceSoloEdid=1`: DP-3 went NVD -> none ->
   **VLV** in 1.8 s; headset LED green, displays on. No power cycle.
 - Fix, in the `steamvr_lh` settings shim (a driver: deliberate exception to the "compositor
-  only" rule, env-gated, off by default):
+  only" rule). `LH_EDID_RECOVER` is **on by default** (user's call: Index-only fork; the
+  `VLV` check would re-plug other lighthouse HMDs on every start). `LH_SETTINGS` is opt-in:
   - `LH_SETTINGS="section/key=value;..."` overrides driver settings. Used to pin
     `driver_lighthouse/forceSoloEdid=1;steamvr/preferredRefreshRate=120` = edid 10, a
     120 Hz-only EDID (period 8.332014 ms), which replaces `XRT_COMPOSITOR_DESIRED_MODE=2`.
@@ -256,4 +257,4 @@ the unwrap-fit "drift" numbers are jitter, not a scroll.
   HDCP legacy flag on.
 - Remaining: a re-plug can itself fail the EDID read; then that session still has no HMD and
   the next service start flips again. Not yet seen in practice.
-- `run.sh` checks for a `VLV` EDID; without one it continues if `LH_EDID_RECOVER>=1`.
+- `run.sh` checks for a `VLV` EDID; without one it continues unless `LH_EDID_RECOVER=0`.
