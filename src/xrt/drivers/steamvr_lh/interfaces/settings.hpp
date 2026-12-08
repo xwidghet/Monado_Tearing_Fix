@@ -12,6 +12,11 @@
 #include "openvr_driver.h"
 #include "util/u_json.hpp"
 
+#include <atomic>
+#include <optional>
+#include <string>
+#include <unordered_map>
+
 class Context;
 
 class Settings : public vr::IVRSettings
@@ -24,8 +29,24 @@ private:
 
 	float analog_gain;
 
+	//! "section/key" -> value, from LH_SETTINGS="section/key=value;...". Empty unless set.
+	std::unordered_map<std::string, std::string> overrides;
+
+	//! HDCP 1.4 legacy flag of the HMD's active video config, from the driver log, -1 if unknown.
+	std::atomic<int> current_hdcp14{-1};
+
+	std::optional<std::string>
+	get_override(const char *pchSection, const char *pchSettingsKey) const;
+
+	std::optional<bool>
+	edid_recover_hdcp14(bool overridden) const;
+
 public:
 	Settings(const std::string &steam_install, const std::string &steamvr_install, Context *context);
+
+	//! Fed every driver log line; picks up the HMD's active video config.
+	void
+	on_driver_log(const char *pchLogMessage);
 
 	const char *
 	GetSettingsErrorNameFromEnum(vr::EVRSettingsError eError) override;

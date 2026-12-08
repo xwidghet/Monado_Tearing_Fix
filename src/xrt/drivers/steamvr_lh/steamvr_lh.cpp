@@ -983,6 +983,7 @@ void
 Context::Log(const char *pchLogMessage)
 {
 	CTX_TRACE("[lighthouse]: %s", pchLogMessage);
+	settings.on_driver_log(pchLogMessage);
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
