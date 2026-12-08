@@ -27,6 +27,7 @@ extern "C" {
  */
 
 struct u_pacing_compositor;
+struct comp_vblank_log;
 
 /*!
  * Wraps and manage VkSwapchainKHR and VkSurfaceKHR, used by @ref comp code.
@@ -112,6 +113,31 @@ struct comp_target_swapchain
 		//! Skipping the event on the first vblank avoids a spurious VK_ERROR_OUT_OF_HOST_MEMORY error.
 		bool event_active;
 	} vblank;
+
+	/*!
+	 * Optional timing log, see @ref comp_vblank_log. Everything here is
+	 * unused (NULL/false) unless `XRT_COMPOSITOR_VBLANK_LOG` is set.
+	 */
+	struct
+	{
+		//! The log itself, NULL when disabled.
+		struct comp_vblank_log *log;
+
+		//! Must only be accessed from main compositor thread.
+		bool thread_running;
+
+		//! Swapchain created with the vblank counter, main compositor thread only.
+		bool counter_enabled;
+
+		//! Presents done, main compositor thread only.
+		uint32_t present_count;
+
+		//! Set after the second present, like event_active above. Protected by thread lock.
+		bool listening;
+
+		//! Waits on every first pixel out event, not only one per present.
+		struct os_thread_helper thread;
+	} vblank_log;
 
 	/*!
 	 * We print swapchain info as INFO the first time we create a

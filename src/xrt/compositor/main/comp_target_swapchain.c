@@ -21,6 +21,7 @@
 
 #include "main/comp_compositor.h"
 #include "main/comp_target_swapchain.h"
+#include "main/comp_vblank_log.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -54,6 +55,14 @@ static inline struct vk_bundle *
 get_vk(struct comp_target_swapchain *cts)
 {
 	return &cts->base.c->base.vk;
+}
+
+//! Frames stream of the timing log, call from the compositor thread only. No-op when logging is off.
+static inline void
+log_frame_event(
+    struct comp_target_swapchain *cts, int64_t frame_id, enum comp_vblank_log_event event, int64_t t_ns, int64_t value)
+{
+	comp_vblank_log_push(cts->vblank_log.log, COMP_VBLANK_LOG_STREAM_FRAMES, frame_id, event, t_ns, value);
 }
 
 static inline bool
@@ -454,6 +463,11 @@ do_update_timings_vblank_thread(struct comp_target_swapchain *cts)
 
 	if (last_vblank_ns) {
 		u_pc_update_vblank_from_display_control(cts->upc, last_vblank_ns);
+
+		if (cts->vblank_log.log != NULL) {
+			log_frame_event(cts, cts->current_frame_id, COMP_VBLANK_LOG_PACER_VBLANK,
+			                (int64_t)last_vblank_ns, os_monotonic_get_ns());
+		}
 	}
 }
 
@@ -657,7 +671,100 @@ create_vblank_event_thread(struct comp_target *ct)
 
 	return true;
 }
+
+/*!
+ * Timing log only: registers first pixel out events back to back so every
+ * vblank is recorded, independent of the pacer's thread above.
+ */
+static void *
+run_vblank_log_thread(void *ptr)
+{
+	struct comp_target *ct = (struct comp_target *)ptr;
+	struct comp_target_swapchain *cts = (struct comp_target_swapchain *)ct;
+	struct comp_vblank_log *log = cts->vblank_log.log;
+
+	os_thread_name_self("VBlank Log");
+	U_TRACE_SET_THREAD_NAME("VBlank Log");
+
+	// Same priority as the pacer's vblank thread, so wake up latency is comparable.
+	u_try_to_set_realtime_priority_on_thread(U_LOGGING_INFO, "VBlank Log");
+
+	int64_t seq = 0;
+
+	os_thread_helper_lock(&cts->vblank_log.thread);
+
+	while (os_thread_helper_is_running_locked(&cts->vblank_log.thread)) {
+		if (!cts->vblank_log.listening) {
+			os_thread_helper_wait_locked(&cts->vblank_log.thread);
+			continue;
+		}
+
+		os_thread_helper_unlock(&cts->vblank_log.thread);
+
+		int64_t registered_ns = os_monotonic_get_ns();
+		int64_t when_ns = 0;
+		if (vblank_event_func(ct, &when_ns)) {
+			comp_vblank_log_push(log, COMP_VBLANK_LOG_STREAM_VBLANK, seq, COMP_VBLANK_LOG_FPO, when_ns,
+			                     registered_ns);
+		} else {
+			comp_vblank_log_push(log, COMP_VBLANK_LOG_STREAM_VBLANK, seq, COMP_VBLANK_LOG_FPO_ERROR,
+			                     os_monotonic_get_ns(), 0);
+			// Don't spin if events keep failing.
+			os_nanosleep(U_TIME_1MS_IN_NS);
+		}
+		seq++;
+
+		os_thread_helper_lock(&cts->vblank_log.thread);
+	}
+
+	os_thread_helper_unlock(&cts->vblank_log.thread);
+
+	return NULL;
+}
+
+static bool
+create_vblank_log_thread(struct comp_target *ct)
+{
+	struct comp_target_swapchain *cts = (struct comp_target_swapchain *)ct;
+
+	int thread_ret = os_thread_helper_start(&cts->vblank_log.thread, run_vblank_log_thread, ct);
+	if (thread_ret != 0) {
+		COMP_ERROR(ct->c, "Failed to start vblank log thread");
+		return false;
+	}
+
+	cts->vblank_log.thread_running = true;
+
+	return true;
+}
 #endif
+
+static void
+log_present(struct comp_target_swapchain *cts, int64_t begin_ns, int64_t end_ns, VkResult ret)
+{
+	int64_t frame_id = cts->current_frame_id;
+
+	log_frame_event(cts, frame_id, COMP_VBLANK_LOG_PRESENT_BEGIN, begin_ns, frame_id);
+	log_frame_event(cts, frame_id, COMP_VBLANK_LOG_PRESENT_END, end_ns, ret);
+
+#if defined(VK_EXT_display_surface_counter) && defined(VK_EXT_display_control)
+	// Same thread as present and present wait, which externally synchronize the swapchain.
+	if (cts->vblank_log.counter_enabled && ret == VK_SUCCESS) {
+		uint64_t counter = get_surface_counter_val(&cts->base);
+		log_frame_event(cts, frame_id, COMP_VBLANK_LOG_PRESENT_COUNTER, os_monotonic_get_ns(),
+		                (int64_t)counter);
+	}
+#endif
+
+	// Start the log thread after the second present, like the pacer thread skips its first event.
+	cts->vblank_log.present_count++;
+	if (cts->vblank_log.thread_running && cts->vblank_log.present_count == 2) {
+		os_thread_helper_lock(&cts->vblank_log.thread);
+		cts->vblank_log.listening = true;
+		os_thread_helper_signal_locked(&cts->vblank_log.thread);
+		os_thread_helper_unlock(&cts->vblank_log.thread);
+	}
+}
 
 static void
 target_fini_semaphores(struct comp_target_swapchain *cts)
@@ -884,6 +991,22 @@ comp_target_swapchain_create_images(struct comp_target *ct,
 	}
 #endif
 
+#if defined(VK_EXT_display_surface_counter) && defined(VK_EXT_display_control)
+	// Timing log only: the vblank counter must be requested at swapchain creation.
+	VkSwapchainCounterCreateInfoEXT counter_info = {
+	    .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_COUNTER_CREATE_INFO_EXT,
+	    .surfaceCounters = VK_SURFACE_COUNTER_VBLANK_EXT,
+	};
+
+	cts->vblank_log.counter_enabled = false;
+	if (cts->vblank_log.log != NULL && vk->has_EXT_display_control && vk->has_EXT_display_surface_counter &&
+	    check_surface_counter_caps(ct, vk, cts) &&
+	    (cts->surface.surface_counter_flags & VK_SURFACE_COUNTER_VBLANK_EXT) != 0) {
+		vk_append_to_pnext_chain((VkBaseInStructure *)&swapchain_info, (VkBaseInStructure *)&counter_info);
+		cts->vblank_log.counter_enabled = true;
+	}
+#endif
+
 	// Print what we are creating.
 	vk_print_swapchain_create_info(vk, &swapchain_info, print_log_level);
 
@@ -938,9 +1061,31 @@ comp_target_swapchain_create_images(struct comp_target *ct,
 	} else {
 		COMP_INFO(ct->c, "Not using vblank event thread!");
 	}
+
+	if (cts->vblank_log.log != NULL && vk->has_EXT_display_control && cts->display != VK_NULL_HANDLE &&
+	    !cts->vblank_log.thread_running) {
+		cts->vblank_log.listening = cts->vblank_log.present_count >= 2;
+		create_vblank_log_thread(ct);
+	}
 #endif
 
 	ensure_pacer(cts, use_display_timing_if_available);
+
+	if (cts->vblank_log.log != NULL) {
+		struct comp_vblank_log *log = cts->vblank_log.log;
+		comp_vblank_log_meta(log, "swapchain_created_ns=%" PRId64, os_monotonic_get_ns());
+		comp_vblank_log_meta(log, "frame_interval_ns=%" PRId64, ct->c->frame_interval_ns);
+		comp_vblank_log_meta(log, "present_mode=%s", vk_str_present_mode(cts->present_mode));
+		comp_vblank_log_meta(log, "image_count=%u", cts->base.image_count);
+		comp_vblank_log_meta(log, "extent=%ux%u", extent.width, extent.height);
+		comp_vblank_log_meta(log, "surface_counter_flags=0x%x", (unsigned)cts->surface.surface_counter_flags);
+		comp_vblank_log_meta(log, "counter_enabled=%d", cts->vblank_log.counter_enabled);
+		comp_vblank_log_meta(log, "present_id2=%d", cts->surface.present_id2_supported);
+		comp_vblank_log_meta(log, "present_wait2=%d", cts->surface.present_wait2_supported);
+		comp_vblank_log_meta(log, "display_control=%d", vk->has_EXT_display_control);
+		comp_vblank_log_meta(log, "pacer_vblank_thread=%d", cts->vblank.thread_running);
+		comp_vblank_log_meta(log, "log_vblank_thread=%d", cts->vblank_log.thread_running);
+	}
 
 	// Done now.
 	return;
@@ -1078,8 +1223,14 @@ comp_target_swapchain_present(struct comp_target *ct,
 
 	// Need to take the queue lock for present.
 	vk_queue_lock(present_queue);
+	int64_t present_begin_ns = cts->vblank_log.log != NULL ? os_monotonic_get_ns() : 0;
 	VkResult ret = vk->vkQueuePresentKHR(present_queue->queue, &present_info);
+	int64_t present_end_ns = cts->vblank_log.log != NULL ? os_monotonic_get_ns() : 0;
 	vk_queue_unlock(present_queue);
+
+	if (cts->vblank_log.log != NULL) {
+		log_present(cts, present_begin_ns, present_end_ns, ret);
+	}
 
 
 #ifdef VK_EXT_display_control
@@ -1097,9 +1248,8 @@ comp_target_swapchain_present(struct comp_target *ct,
 }
 
 static VkResult
-comp_target_swapchain_wait_for_present(struct comp_target *ct, time_duration_ns timeout_ns)
+do_wait_for_present(struct comp_target_swapchain *cts, time_duration_ns timeout_ns)
 {
-	struct comp_target_swapchain *cts = (struct comp_target_swapchain *)ct;
 	struct vk_bundle *vk = get_vk(cts);
 
 #ifdef VK_KHR_present_wait2
@@ -1126,6 +1276,23 @@ comp_target_swapchain_wait_for_present(struct comp_target *ct, time_duration_ns 
 #else
 	return VK_ERROR_EXTENSION_NOT_PRESENT;
 #endif
+}
+
+static VkResult
+comp_target_swapchain_wait_for_present(struct comp_target *ct, time_duration_ns timeout_ns)
+{
+	struct comp_target_swapchain *cts = (struct comp_target_swapchain *)ct;
+
+	if (cts->vblank_log.log == NULL) {
+		return do_wait_for_present(cts, timeout_ns);
+	}
+
+	int64_t frame_id = cts->current_frame_id;
+	log_frame_event(cts, frame_id, COMP_VBLANK_LOG_WAIT_BEGIN, os_monotonic_get_ns(), frame_id);
+	VkResult ret = do_wait_for_present(cts, timeout_ns);
+	log_frame_event(cts, frame_id, COMP_VBLANK_LOG_WAIT_END, os_monotonic_get_ns(), ret);
+
+	return ret;
 }
 
 static bool
@@ -1204,6 +1371,15 @@ comp_target_swapchain_calc_frame_pacing(struct comp_target *ct,
 	*out_desired_present_time_ns = desired_present_time_ns;
 	*out_predicted_display_time_ns = predicted_display_time_ns;
 	*out_present_slop_ns = present_slop_ns;
+
+	if (cts->vblank_log.log != NULL) {
+		log_frame_event(cts, frame_id, COMP_VBLANK_LOG_PREDICT_NOW, now_ns, 0);
+		log_frame_event(cts, frame_id, COMP_VBLANK_LOG_WAKE_UP, wake_up_time_ns, 0);
+		log_frame_event(cts, frame_id, COMP_VBLANK_LOG_DESIRED_PRESENT, desired_present_time_ns,
+		                present_slop_ns);
+		log_frame_event(cts, frame_id, COMP_VBLANK_LOG_PREDICTED_DISPLAY, predicted_display_time_ns,
+		                predicted_display_period_ns);
+	}
 }
 
 static void
@@ -1230,6 +1406,18 @@ comp_target_swapchain_mark_timing_point(struct comp_target *ct,
 		break;
 	default: assert(false);
 	}
+
+	if (cts->vblank_log.log != NULL) {
+		enum comp_vblank_log_event event = COMP_VBLANK_LOG_MARK_WAKE_UP;
+		switch (point) {
+		case COMP_TARGET_TIMING_POINT_WAKE_UP: event = COMP_VBLANK_LOG_MARK_WAKE_UP; break;
+		case COMP_TARGET_TIMING_POINT_BEGIN: event = COMP_VBLANK_LOG_MARK_BEGIN; break;
+		case COMP_TARGET_TIMING_POINT_SUBMIT_BEGIN: event = COMP_VBLANK_LOG_MARK_SUBMIT_BEGIN; break;
+		case COMP_TARGET_TIMING_POINT_SUBMIT_END: event = COMP_VBLANK_LOG_MARK_SUBMIT_END; break;
+		default: break;
+		}
+		log_frame_event(cts, frame_id, event, when_ns, 0);
+	}
 }
 
 static VkResult
@@ -1254,6 +1442,9 @@ comp_target_swapchain_info_gpu(
 	struct comp_target_swapchain *cts = (struct comp_target_swapchain *)ct;
 
 	u_pc_info_gpu(cts->upc, frame_id, gpu_start_ns, gpu_end_ns, when_ns);
+
+	log_frame_event(cts, frame_id, COMP_VBLANK_LOG_GPU_START, gpu_start_ns, when_ns);
+	log_frame_event(cts, frame_id, COMP_VBLANK_LOG_GPU_END, gpu_end_ns, when_ns);
 }
 
 
@@ -1292,6 +1483,13 @@ comp_target_swapchain_cleanup(struct comp_target_swapchain *cts)
 		// Destroy also stops the thread.
 		os_thread_helper_destroy(&cts->vblank.event_thread);
 		cts->vblank.thread_running = false;
+	}
+
+	if (cts->vblank_log.log != NULL) {
+		// Destroy also stops the thread, then no producers are left.
+		os_thread_helper_destroy(&cts->vblank_log.thread);
+		cts->vblank_log.thread_running = false;
+		comp_vblank_log_destroy(&cts->vblank_log.log);
 	}
 
 	destroy_image_views(cts);
@@ -1358,4 +1556,10 @@ comp_target_swapchain_init_and_set_fnptrs(struct comp_target_swapchain *cts,
 	cts->base.queue_supports_present = comp_target_swapchain_queue_supports_present;
 
 	os_thread_helper_init(&cts->vblank.event_thread);
+
+	// NULL unless XRT_COMPOSITOR_VBLANK_LOG is set.
+	cts->vblank_log.log = comp_vblank_log_create();
+	if (cts->vblank_log.log != NULL) {
+		os_thread_helper_init(&cts->vblank_log.thread);
+	}
 }

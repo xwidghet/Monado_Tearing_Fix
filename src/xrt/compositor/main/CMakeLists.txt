@@ -19,6 +19,8 @@ add_library(
 	comp_target.h
 	comp_target_swapchain.c
 	comp_target_swapchain.h
+	comp_vblank_log.c
+	comp_vblank_log.h
 	comp_window.h
 	comp_window_debug_image.c
 	comp_mirror_to_debug_gui.c
