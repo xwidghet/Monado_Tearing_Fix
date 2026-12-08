@@ -15,6 +15,7 @@
 #include "math/m_api.h"
 #include "math/m_mathinclude.h"
 
+#include "util/u_debug.h"
 #include "util/u_trace_marker.h"
 
 #include "vk/vk_helpers.h"
@@ -111,6 +112,8 @@ struct gfx_mesh_data
  * Static data.
  *
  */
+
+DEBUG_GET_ONCE_BOOL_OPTION(tear_test, "XRT_COMPOSITOR_TEAR_TEST", false)
 
 static const VkClearColorValue background_color_idle = {
     .float32 = {0.0f, 0.0f, 0.0f, 1.0f},
@@ -502,6 +505,59 @@ crg_clear_output(struct render_gfx *render, const struct comp_render_dispatch_da
 	    &background_color_idle); //
 
 	render_gfx_end_target(render);
+}
+
+/*!
+ * Debug, `XRT_COMPOSITOR_TEAR_TEST`: ignore all layers, alternate the
+ * background between two greys every frame and draw a bright bar per eye that
+ * moves sideways each frame. A tear shows up as a break in the bars and an
+ * edge in the background at the row where the flip landed.
+ */
+static void
+crg_tear_test_output(struct render_gfx *render, const struct comp_render_dispatch_data *d)
+{
+	static const VkClearColorValue backgrounds[2] = {
+	    {.float32 = {0.10f, 0.10f, 0.10f, 1.0f}},
+	    {.float32 = {0.35f, 0.35f, 0.35f, 1.0f}},
+	};
+
+	// Only called from the compositor thread.
+	static uint32_t frame = 0;
+
+	struct vk_bundle *vk = render->r->vk;
+	VkRect2D area = d->target.gfx.rtr->render_area;
+
+	render_gfx_begin_target(render, d->target.gfx.rtr, &backgrounds[frame & 1]);
+
+	const uint32_t bar_width = 64;
+	const uint32_t step = 48;
+	const uint32_t half = area.extent.width / 2;
+	const uint32_t x = (frame * step) % (half - bar_width);
+
+	VkClearAttachment attachment = {
+	    .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+	    .colorAttachment = 0,
+	    .clearValue = {.color = {.float32 = {1.0f, 0.2f, 0.2f, 1.0f}}},
+	};
+
+	VkClearRect rects[2];
+	for (uint32_t i = 0; i < 2; i++) {
+		rects[i] = (VkClearRect){
+		    .rect =
+		        {
+		            .offset = {area.offset.x + (int32_t)(i * half + x), area.offset.y},
+		            .extent = {bar_width, area.extent.height},
+		        },
+		    .baseArrayLayer = 0,
+		    .layerCount = 1,
+		};
+	}
+
+	vk->vkCmdClearAttachments(render->r->cmd, 1, &attachment, 2, rects);
+
+	render_gfx_end_target(render);
+
+	frame++;
 }
 
 /*
@@ -906,6 +962,11 @@ comp_render_gfx_dispatch(struct render_gfx *render,
 	if (!d->target.initialized) {
 		VK_ERROR(render->r->vk, "Target hasn't been initialized, not rendering anything.");
 		assert(d->target.initialized);
+		return;
+	}
+
+	if (debug_get_bool_option_tear_test()) {
+		crg_tear_test_output(render, d);
 		return;
 	}
 
