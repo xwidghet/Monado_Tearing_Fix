@@ -6,7 +6,8 @@
 Usage:
   edid.py EDID_FILE                 list every detailed timing in the EDID
   edid.py --find [MFG]              list DRM connectors with an EDID
-                                    (optionally only manufacturer MFG, e.g. VLV)
+                                    (optionally only manufacturer MFG, e.g. VLV;
+                                    then exits 1 if there is none)
   edid.py --find MFG --save OUT     copy the first matching EDID to OUT
 
 Covers the base block DTDs, CTA-861 extension DTDs, and DisplayID
@@ -179,7 +180,8 @@ def main(argv):
             return 0
         for path, edid in found:
             print(f"{os.path.dirname(path)}: {manufacturer(edid)} '{monitor_name(edid)}' {len(edid)} bytes")
-        return 0
+        # With a manufacturer given, exit status tells whether one was found.
+        return 0 if found or not mfg else 1
 
     if len(argv) != 1:
         print(__doc__, file=sys.stderr)

@@ -212,3 +212,17 @@ the unwrap-fit "drift" numbers are jitter, not a scroll.
    tear in the middle of the view.
 7. The swapchain vblank counter disagrees with the FPO grid on 2-3% of frame pairs; not
    investigated yet.
+
+## Headset init failure reproduced (2026-12-08 02:01)
+- Runs `20261208-020121` and `-020318`: headset LED stays blue, display off, service log
+  `NVIDIA could not find any HMDs.` (`comp_window_direct_nvidia_init_swapchain`) at startup and
+  again on the lazy retry when hello_xr connects; no frames presented.
+- At the same time `card1-DP-3` (the Index's connector) carries a 128 byte **generic EDID**,
+  manufacturer `NVD`, product 0, no name, no detailed timings, only 640x480@60 established
+  (saved as `20261208-020318/dp3-edid.bin`). Normally DP-3 has the Index's 256 byte `VLV`
+  EDID, including between runs with no service running (seen at 01:27).
+- Reading: HPD says a sink is connected but the EDID read failed, so the NVIDIA driver uses
+  a fallback EDID, and VK_KHR_display has nothing that matches an HMD. Nothing in Monado's
+  env can fix that; it is the headset/link/driver state. Kernel log has no entries.
+- The previous good run ended ~01:53, so the link broke while the headset sat unused.
+- `run.sh` now refuses to start without a `VLV` EDID (override `VBLANK_SKIP_EDID_CHECK=1`).

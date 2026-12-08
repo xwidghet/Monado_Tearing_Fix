@@ -56,6 +56,14 @@ fi
 #      sudo setcap cap_sys_nice=p tools/vblank/bin/setpriv-sysnice
 #    Fallback: file caps on monado-service itself (re-apply after every build).
 [ -x "${SERVICE}" ] || die "service not built: ${SERVICE}"
+
+# The Index keeps its DP link and EDID while plugged in, service or not. If
+# the GPU only has NVIDIA's generic fallback EDID (manufacturer NVD) for the
+# HMD connector, direct mode fails with "NVIDIA could not find any HMDs".
+if [ "${VBLANK_SKIP_EDID_CHECK:-0}" != 1 ] && ! python3 -I "${SRC_DIR}/tools/vblank/edid.py" --find VLV > /dev/null; then
+	python3 -I "${SRC_DIR}/tools/vblank/edid.py" --find >&2
+	die "no Index EDID on any connector (see list above); power-cycle the headset, or set VBLANK_SKIP_EDID_CHECK=1"
+fi
 [ -f "${RUNTIME_JSON}" ] || die "runtime manifest missing: ${RUNTIME_JSON}"
 LAUNCHER="${SRC_DIR}/tools/vblank/bin/setpriv-sysnice"
 if [ -x "${LAUNCHER}" ] && getcap "${LAUNCHER}" | grep -q 'cap_sys_nice=p'; then
