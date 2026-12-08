@@ -495,8 +495,9 @@ DEBUG_GET_ONCE_NUM_OPTION(flip_offset_sweep_us, "XRT_COMPOSITOR_FLIP_OFFSET_SWEE
  * pacer puts on the vblank event, the start of vertical blanking.
  *
  * Early in blanking is best: a late flip (a stalled submit or present) still
- * has the rest of blanking to land in, while an early one can only miss by
- * the pacer's jitter (tens of us) and then tears in the last rows.
+ * has the rest of blanking to land in, and short blanking must be hit at all
+ * (Index at 144 Hz: 12 lines, 52 us). The event is seen after blanking has
+ * started, so the offset only has to cover the pacer's early jitter (~7 us).
  *
  * The sweep is a measurement aid: it steps the offset through
  * [-period / 4, period / 2) around the configured offset, which keeps the held

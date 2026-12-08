@@ -4,7 +4,11 @@
 """Analyze a vblank timing log written with XRT_COMPOSITOR_VBLANK_LOG=1.
 
 Usage: analyze.py RUN_DIR [--skip SECONDS] [--bin SECONDS] [--hidden-rows N]
-                  [--scanout-us US] [--nvsmi CSV] [--quiet]
+                  [--scanout-us US] [--nvsmi CSV] [--edid FILE] [--quiet]
+
+--edid FILE: EDID to take the mode from instead of RUN_DIR/hmd-edid.bin. The
+Index swaps its EDID when the refresh rate changes, after run.sh has saved
+it, so after a rate change the saved file is the previous rate's.
 
 --nvsmi CSV: nvidia-smi --query-gpu=timestamp,pstate,clocks.gr,clocks.mem,...
 --format=csv -lms 50 -f CSV, recorded during the run; lined up with the log
@@ -360,7 +364,7 @@ def present_timing_report(say, frames, rows, grid):
     say()
 
 
-def analyze(run_dir, skip_s, bin_s=1.0, quiet=False, hidden_rows=0, scanout_ns=None, nvsmi=None):
+def analyze(run_dir, skip_s, bin_s=1.0, quiet=False, hidden_rows=0, scanout_ns=None, nvsmi=None, edid_path=None):
     out = []
 
     def say(s=""):
@@ -372,7 +376,8 @@ def analyze(run_dir, skip_s, bin_s=1.0, quiet=False, hidden_rows=0, scanout_ns=N
     nominal = int(meta["frame_interval_ns"])
 
     mode = None
-    edid_path = os.path.join(run_dir, "hmd-edid.bin")
+    if edid_path is None:
+        edid_path = os.path.join(run_dir, "hmd-edid.bin")
     if os.path.exists(edid_path):
         with open(edid_path, "rb") as f:
             mode = edid.closest_mode(edid.parse_modes(f.read()), nominal)
@@ -695,7 +700,10 @@ def main(argv):
     nvsmi = None
     if "--nvsmi" in argv:
         nvsmi = argv[argv.index("--nvsmi") + 1]
-    out = analyze(run_dir, skip_s, bin_s, quiet, hidden_rows, scanout_ns, nvsmi)
+    edid_path = None
+    if "--edid" in argv:
+        edid_path = argv[argv.index("--edid") + 1]
+    out = analyze(run_dir, skip_s, bin_s, quiet, hidden_rows, scanout_ns, nvsmi, edid_path)
     path = os.path.join(run_dir, "analysis.txt")
     with open(path, "w") as f:
         f.write("\n".join(out) + "\n")

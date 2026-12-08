@@ -402,3 +402,26 @@ it was never committed.
   0 late, drift +0.01 rows/s. **User: tear at the center, almost zero jitter.** (Had the
   event been the scanout start, it would have been at row ~1065.)
 - The blanking location and the default offset are confirmed. No per-user calibration needed.
+
+### 90 / 144 Hz (2026-12-08 05:04-05:12, `LH_REFRESH_RATE`, memory clock locked)
+- **The saved EDID lags one run**: the Index swaps its EDID when the rate changes, after
+  run.sh saved it. Use `analyze.py --edid` with an EDID saved after the change
+  (`edid.py --find VLV --save FILE`).
+- Index modes, all pclk ~686 MHz, htotal 2960, line ~4.31 us, only vtotal changes:
+
+| rate | vtotal | vblank | blanking |
+|---|---|---|---|
+| 90 Hz | 2575 | 975 lines | 4.207 ms |
+| 120 Hz | 1931 | 331 lines | 1.428 ms |
+| 144 Hz | 1612 | **12 lines** (fp 3, sync 6, bp 3) | **51.7 us** |
+
+- `-050428`, 90 Hz, offset 150: 4907 / 4908 in blanking (99.98%).
+- `-050621`, 144 Hz, offset 150: **0%**: every flip at rows ~21-27 (blanking already over).
+- `-050914`, 144 Hz, offset 10: 8179 / 8184 (99.94%), flips 3.5-24.5 us into the 52 us.
+- **Default offset changed 150 -> 10 us.** The CPU sees the event after blanking has started,
+  so the offset only has to cover the pacer's early jitter (desired present p1 ~ -7 us vs the
+  event grid); everything later is slack for late flips.
+- `-051059`, 120 Hz, offset 10: 6543 / 6546 (99.95%), 0 late; the 3 misses are a few us
+  early, in the last rows, and probably inside blanking given the CPU's wake latency (the
+  120 Hz latched-flip data put hardware blanking start ~16 us before the CPU-seen event).
+- 90 Hz not re-run at offset 10 (4.2 ms of blanking).
