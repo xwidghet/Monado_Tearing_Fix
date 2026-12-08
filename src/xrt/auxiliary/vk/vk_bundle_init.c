@@ -634,6 +634,13 @@ filter_device_features(struct vk_bundle *vk,
 	};
 #endif
 
+#ifdef VK_EXT_present_timing
+	VkPhysicalDevicePresentTimingFeaturesEXT present_timing_info = {
+	    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT,
+	    .pNext = NULL,
+	};
+#endif
+
 #ifdef VK_KHR_synchronization2
 	VkPhysicalDeviceSynchronization2FeaturesKHR synchronization_2_info = {
 	    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR,
@@ -708,6 +715,13 @@ filter_device_features(struct vk_bundle *vk,
 	}
 #endif
 
+#ifdef VK_EXT_present_timing
+	if (vk->has_EXT_present_timing) {
+		vk_append_to_pnext_chain((VkBaseInStructure *)&physical_device_features,
+		                         (VkBaseInStructure *)&present_timing_info);
+	}
+#endif
+
 #ifdef VK_KHR_synchronization2
 	if (vk->has_KHR_synchronization2) {
 		vk_append_to_pnext_chain((VkBaseInStructure *)&physical_device_features,
@@ -774,6 +788,12 @@ filter_device_features(struct vk_bundle *vk,
 
 #if defined(VK_KHR_present_id2) && defined(VK_KHR_present_wait2)
 	CHECK(present_wait2, device_features->present_id2 && present_wait2_info.presentWait2);
+#endif
+
+#ifdef VK_EXT_present_timing
+	// Needs present id 2 for the ids that timing results are reported for.
+	CHECK(present_timing, device_features->present_id2 && present_timing_info.presentTiming);
+	CHECK(present_at_absolute_time, device_features->present_timing && present_timing_info.presentAtAbsoluteTime);
 #endif
 
 #ifdef VK_KHR_synchronization2
@@ -965,6 +985,8 @@ vk_create_device(struct vk_bundle *vk,
 	vk->features.present_id2 = device_features.present_id2;
 	vk->features.present_wait = device_features.present_wait;
 	vk->features.present_wait2 = device_features.present_wait2;
+	vk->features.present_timing = device_features.present_timing;
+	vk->features.present_at_absolute_time = device_features.present_at_absolute_time;
 	vk->features.video_maintenance_1 = device_features.video_maintenance_1;
 	vk->features.image_tiling_control = device_features.image_tiling_control;
 
@@ -1093,6 +1115,15 @@ vk_create_device(struct vk_bundle *vk,
 	};
 #endif
 
+#ifdef VK_EXT_present_timing
+	VkPhysicalDevicePresentTimingFeaturesEXT present_timing_info = {
+	    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT,
+	    .pNext = NULL,
+	    .presentTiming = device_features.present_timing,
+	    .presentAtAbsoluteTime = device_features.present_at_absolute_time,
+	};
+#endif
+
 #ifdef VK_KHR_timeline_semaphore
 	VkPhysicalDeviceTimelineSemaphoreFeaturesKHR timeline_semaphore_info = {
 	    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR,
@@ -1180,6 +1211,13 @@ vk_create_device(struct vk_bundle *vk,
 #ifdef VK_KHR_present_wait2
 	if (vk->has_KHR_present_wait2) {
 		vk_append_to_pnext_chain((VkBaseInStructure *)&device_create_info, (VkBaseInStructure *)&present_wait2);
+	}
+#endif
+
+#ifdef VK_EXT_present_timing
+	if (vk->has_EXT_present_timing && device_features.present_timing) {
+		vk_append_to_pnext_chain((VkBaseInStructure *)&device_create_info,
+		                         (VkBaseInStructure *)&present_timing_info);
 	}
 #endif
 

@@ -128,6 +128,16 @@ vk_surface_info_fill_in(struct vk_bundle *vk, struct vk_surface_info *info, VkSu
 			surf_caps2.pNext = &shared_present_caps;
 		}
 #endif
+#ifdef VK_EXT_present_timing
+		VkPresentTimingSurfaceCapabilitiesEXT present_timing_caps = {
+		    .sType = VK_STRUCTURE_TYPE_PRESENT_TIMING_SURFACE_CAPABILITIES_EXT,
+		    .pNext = NULL,
+		};
+		if (vk->has_EXT_present_timing) {
+			present_timing_caps.pNext = surf_caps2.pNext;
+			surf_caps2.pNext = &present_timing_caps;
+		}
+#endif
 		ret = vk->vkGetPhysicalDeviceSurfaceCapabilities2KHR( //
 		    vk->physical_device,                              //
 		    &surf_info,                                       //
@@ -143,6 +153,10 @@ vk_surface_info_fill_in(struct vk_bundle *vk, struct vk_surface_info *info, VkSu
 #endif
 #ifdef VK_KHR_shared_presentable_image
 		info->shared_present_caps = shared_present_caps;
+#endif
+#ifdef VK_EXT_present_timing
+		info->present_timing_caps = present_timing_caps;
+		info->present_timing_caps.pNext = NULL;
 #endif
 	}
 #endif
@@ -203,6 +217,18 @@ vk_print_surface_info(struct vk_bundle *vk, struct vk_surface_info *info, enum u
 
 #if defined(VK_KHR_get_surface_capabilities2) && defined(VK_KHR_present_wait2)
 	PNT("present_wait2_caps.presentWait2Supported: %u", info->present_wait2_caps.presentWait2Supported);
+#endif
+
+#if defined(VK_KHR_get_surface_capabilities2) && defined(VK_EXT_present_timing)
+	if (vk->has_EXT_present_timing) {
+		PNT("present_timing_caps.presentTimingSupported: %u",
+		    info->present_timing_caps.presentTimingSupported);
+		PNT("present_timing_caps.presentAtAbsoluteTimeSupported: %u",
+		    info->present_timing_caps.presentAtAbsoluteTimeSupported);
+		PNT("present_timing_caps.presentAtRelativeTimeSupported: %u",
+		    info->present_timing_caps.presentAtRelativeTimeSupported);
+		PNT("present_timing_caps.presentStageQueries: 0x%x", info->present_timing_caps.presentStageQueries);
+	}
 #endif
 
 #if defined(VK_KHR_get_surface_capabilities2) && defined(VK_KHR_shared_presentable_image)

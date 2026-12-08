@@ -339,6 +339,9 @@ create_device(struct vk_bundle *vk, const struct comp_vulkan_arguments *vk_args)
 	    .present_id2 = true,
 	    .present_wait = true,
 	    .present_wait2 = true,
+	    // Only when the extension is enabled, see XRT_COMPOSITOR_VBLANK_LOCK.
+	    .present_timing = true,
+	    .present_at_absolute_time = true,
 	    .video_maintenance_1 = true,
 	    .image_tiling_control = true,
 	};

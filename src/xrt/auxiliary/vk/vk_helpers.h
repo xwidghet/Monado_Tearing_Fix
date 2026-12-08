@@ -212,6 +212,12 @@ struct vk_bundle
 		//! Was KHR_present_wait2 requested, available, and enabled?
 		bool present_wait2;
 
+		//! Was EXT_present_timing requested, available, and enabled?
+		bool present_timing;
+
+		//! Is presenting at an absolute time with EXT_present_timing enabled?
+		bool present_at_absolute_time;
+
 		//! Was KHR_video_maintenance1 requested, available, and enabled?
 		bool video_maintenance_1;
 
@@ -730,6 +736,8 @@ struct vk_device_features
 	bool present_id2;
 	bool present_wait;
 	bool present_wait2;
+	bool present_timing;
+	bool present_at_absolute_time;
 	bool video_maintenance_1;
 	bool image_tiling_control;
 };

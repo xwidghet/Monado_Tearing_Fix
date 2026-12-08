@@ -49,6 +49,10 @@ struct vk_surface_info
 #ifdef VK_KHR_shared_presentable_image
 	VkSharedPresentSurfaceCapabilitiesKHR shared_present_caps;
 #endif
+
+#ifdef VK_EXT_present_timing
+	VkPresentTimingSurfaceCapabilitiesEXT present_timing_caps;
+#endif
 #endif
 };
 
