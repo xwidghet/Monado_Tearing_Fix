@@ -17,7 +17,7 @@ Wasting my time fixing an issue that shouldn't exist.
 * When you want to make VRChat run at a lower maximum frame rate for stable frames without stutter or high latency, you can't. So I added U_PACING_APP_REFRESH_DIVISOR, which allows you to limit the frame rate to a division of your refresh rate with 'low' latency.
 
 **How To Use**
-* Set Envision XR Service Repo to the git url of this repo.
+* Set Envision XR Service Repo to 'https://github.com/xwidghet/Monado_Tearing_Fix.git', and XR Service Branch to 'main'.
 * To change the refresh rate of your Valve Index, set LH_REFRESH_RATE=X under Environment Variables in Envision to a valid refresh rate, ex. LH_REFRESH_RATE=120.
 * To use the frame limit feature, set U_PACING_APP_REFRESH_DIVISOR=X under Environment Variables in Envision, ex. U_PACING_APP_REFRESH_DIVISOR=2 @ 120hz = 60FPS frame limit. This is useful for games like VRChat where you may rapidly oscilate between 60-120 FPS, which makes it feel very stuttery. Locking to a lower frame limit then keeps it feeling smooth until an instance is so heavy it drops below 60 FPS.
 
