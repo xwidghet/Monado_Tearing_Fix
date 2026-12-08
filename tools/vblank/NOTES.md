@@ -469,3 +469,17 @@ it was never committed.
   - but `MIN_TIME_MS=10` makes the app wake **25.58 ms** before display instead of 16.58:
     +9 ms of latency for nothing. Drop it. The other two do nothing while dividing; with
     divisor 1, immediate return takes away xrWaitFrame's throttling.
+
+### VRChat: game time per frame feels wrong, at 120 Hz with or without the divisor
+- No tears, flat pacing in the debug GUI, and VRChat shows the right fps; motion still feels
+  off. Not Monado and not the profile.
+- The xrizer fork in the profile (`Mr-Zero88-FBT/xrizer` `experimental2`, last push
+  2025-08-25) hard-codes `Prop_DisplayFrequency_Float = 90.0` and `GetFrameTiming`'s
+  `m_flClientFrameIntervalMs = 11.1`. If VRChat steps its simulation at the reported rate, 90 Hz
+  steps don't divide 120 or 60 fps evenly (0.75 and 1.5 steps per frame). Not verified inside
+  VRChat; the user agrees it fits.
+- Upstream `Supreeeme/xrizer` fixed it in `e7457db` (2026-02-17, "system, compositor: report
+  actual refresh rate", via `XR_FB_display_refresh_rate`). It also has the FBT work:
+  `XR_MNDX_xdev_space` (#244, 2025-12-22, the default `monado` cargo feature) and trackers
+  registered by serial (`7b9b25d`). So the fork is likely no longer needed; FBT in VRChat
+  still needs a check after switching.
