@@ -1,0 +1,132 @@
+# vblank phase lock: working notes
+
+## Phase 0: recon (2026-12-08), in progress
+
+### Machine
+- Session: KDE Plasma **Wayland** (`XDG_SESSION_TYPE=wayland`, XWayland on `:1`).
+- GPU: RTX 3090, NVIDIA Vulkan driver 615.78.8.0.
+- DRM connectors (card1): `DP-3` = Valve `Index HMD` (EDID VLV 0x91a8), `HDMI-A-1` = Samsung
+  Odyssey G90XF (the VRR desktop monitor).
+- `VK_KHR_display` on the 3090 enumerates only `Samsung Odyssey G90XF (HDMI-0)`. The Index is
+  **not** listed.
+- Device extensions present: `VK_EXT_display_control`, `VK_EXT_display_surface_counter` (inst),
+  `VK_KHR_present_id`, `VK_KHR_present_wait`, `VK_KHR_present_id2`, `VK_KHR_present_wait2`,
+  `VK_EXT_present_timing` (rev 3), `VK_EXT_acquire_drm_display`, `VK_EXT_acquire_xlib_display`.
+  Not present: `VK_GOOGLE_display_timing`. (Device-level only; per-surface support still to be
+  queried on the leased display surface.)
+- Tools available: `vulkaninfo`, `/usr/bin/hello_xr`, python3 + numpy 2.5.4.
+
+### Envision
+- Profiles under `~/.local/share/envision/`: `a2fb48d7…` (xrservice @ `cdfc873450f8`, built
+  2026-12-04), `47475bb5…` and `37674b80…` (both @ `01c1f6b23ab7`, 2026-08-20). The standalone
+  `~/.local/share/envision/monado` checkout is also at `01c1f6b`.
+- Active profile **not yet confirmed**: `~/.config/envision/envision.json` is not readable from
+  this session yet. `a2fb48d7` is the most recently built.
+- `a2fb48d7` build: RelWithDebInfo, `XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE=ON`,
+  `XRT_FEATURE_OPENXR_XDEV_SPACE=ON`, `XRT_HAVE_WAYLAND_DIRECT=ON`, `XRT_HAVE_OPENCV=ON`
+  (OpenCV 5, `/usr/lib/cmake/opencv5`). Full list frozen in `configure.sh`.
+
+### This clone vs Envision
+- This clone: `v25.1.0` = `3b450e37b624` (2025-12-09). Envision `a2fb48d7`: `cdfc873450f8`
+  (2026-12-04). **1256 commits apart**; `cdfc873` is not in this clone.
+- Relevant upstream changes in that range: vblank thread raised to RT priority (`68c8240a7`),
+  skip first vblank event (`a1d263698`), fake pacer O(1) predict (`244c0797d`),
+  `present_id2`/`present_wait2` (`11a8535e5`, `2d10d0e79`), `XRT_COMPOSITOR_DESIRED_PRESENT_MODE`
+  (`defb9f824`), `XRT_COMPOSITOR_USE_DISPLAY_TIMING` (`b1dd2ec08`), front-buffer rendering
+  (`ad3a4b8ce`), scanout compensation (`95b320d41`), pacer API split into
+  allocate_frame/predict_frame, `vk_convert_swapchain_timestamps_to_host` for present_timing.
+- **`v25.1.0` does not configure with Envision's options on this system**: `XRT_HAVE_OPENCV=ON`
+  fails because Arch ships OpenCV 5 and `v25.1.0` predates `e53d05955` "cmake: Support OpenCV 5".
+
+### Compositor code (v25.1.0; same structure at cdfc873)
+- Target selection: `XRT_COMPOSITOR_FORCE_*` env, then `detect()` loop. Only `direct_nvidia`
+  has a real detect (NVIDIA + allowlisted name in `VK_KHR_display`), and the Index is not
+  enumerated, so expect the fallback loop to pick **`direct_wayland` (KWin DRM lease,
+  `vkAcquireDrmDisplayEXT`)**. To be confirmed from the service log.
+- Present mode: `VK_PRESENT_MODE_FIFO_KHR` (`comp_settings.c`), 2 swapchain images.
+- Pacer: `direct_wayland` and `direct_nvidia` force `COMP_TARGET_FORCE_FAKE_DISPLAY_TIMING`, so
+  **`u_pc_fake`** (`u_pacing_compositor_fake.c`). Period = `1e12 / refreshRate(mHz)` from the
+  chosen `VkDisplayModePropertiesKHR`.
+- vblank thread **already exists** (`comp_target_swapchain.c`): after each present it
+  registers one `VK_DISPLAY_EVENT_TYPE_FIRST_PIXEL_OUT_EXT` fence, waits on it, and stamps
+  `os_monotonic_get_ns()` on wake. `update_timings` hands that to
+  `u_pc_update_vblank_from_display_control`, which sets `last_present_time_ns = vblank`.
+  So the fake pacer is **re-anchored to the vblank event every frame**, not purely open-loop.
+  Started only when `has_EXT_display_control && cts->display != VK_NULL_HANDLE` (true for
+  direct_wayland). `vkGetSwapchainCounterEXT` code exists but is `#if 0`.
+- `present_id` is chained on every present when the present_wait feature is enabled;
+  `vkWaitForPresentKHR` is only used if `XRT_COMPOSITOR_USE_PRESENT_WAIT=1` (default off).
+- `direct_wayland` keeps the DRM lease fd open, so `drmCrtcGetSequence` /
+  `drmCrtcQueueSequence` cross-checks are possible on this backend.
+
+### Active profile and base (resolved)
+- Selected Envision profile is **`cc760a89` "FBT Lighthouse Driver_UNFUCK_MONADO"**, with
+  `xrservice_repo = file:///home/xwidghet/Development/Monado` (capital M, a path that does not
+  exist; the clone is `~/Development/monado`). It has never been built. Its env and xrizer
+  (`Mr-Zero88-FBT/xrizer` `experimental2`) are identical to `a2fb48d7`, which is the working
+  reference build at `cdfc873`.
+- Profile env (now in `env.sh`): `XRT_COMPOSITOR_FORCE_NVIDIA=1` (forces the
+  `x11_direct_nvidia` target, overriding the auto-detect reasoning above),
+  `XRT_COMPOSITOR_USE_PRESENT_WAIT=1`, `U_PACING_COMP_TIME_FRACTION_PERCENT=90`,
+  `XRT_COMPOSITOR_DESIRED_MODE=2`, `XRT_COMPOSITOR_COMPUTE=1`, plus app-pacing and GUI vars.
+  Envision also adds `LH_DRIVER=steamvr`, `STEAMVR_LH_ENABLE=1`, and global
+  `LH_DISCOVER_WAIT_MS=15000`.
+- Branch `vblank-phase-lock` created at **`upstream/main` = `07c0fe1c9091`** (2026-12-07), at the
+  user's request for the latest base. It is 2 commits past `cdfc873`, both in
+  `t/constellation`, so no compositor or IPC difference.
+- `configure.sh` options are byte-identical to `a2fb48d7`'s cache for all `XRT_*`,
+  `BUILD_TESTING`, and `CMAKE_BUILD_TYPE` (verified with `diff`). `DRIVER_STEAMVR_LIGHTHOUSE: ON`.
+  Build: 768/768 OK.
+
+### Profile settings audit (source reading at 07c0fe1; to be confirmed with data)
+User context: these were brute-force attempts at (a) tearing, (b) Monado not displaying
+properly on the Index, (c) an app FPS limiter (lock VRChat to refresh/2).
+
+| Variable | What the code does | Verdict |
+|---|---|---|
+| `XRT_COMPOSITOR_FORCE_NVIDIA=1` | target `x11_direct_nvidia`: XOpenDisplay (XWayland) + `vkAcquireXlibDisplayEXT`. Last-assigned `FORCE_*` wins (`comp_settings.c:180-214`). | Measure vs `FORCE_WAYLAND_DIRECT` (KWin lease). |
+| `XRT_COMPOSITOR_DESIRED_MODE=2` | Raw index into the driver's mode list (`comp_window_direct.c:118-132`). Unset means most pixels, then highest refresh. Compositor period = 1e12/refreshRate(mHz) of that mode. | Fragile. Check which mode index 2 is in the log, and whether it matches SteamVR's configured frequency. |
+| `XRT_COMPOSITOR_USE_PRESENT_WAIT=1` | Compositor blocks on `vkWaitForPresent(2)KHR` instead of the acquire-blocks trick (`comp_renderer.c:875-899`). | Probably keep, measure. |
+| `U_PACING_COMP_TIME_FRACTION_PERCENT=90` | Fake pacer wakes 0.9·P before the predicted present (default max(20%, 3 ms)). FIFO-correct: ~7 ms extra latency at 90 Hz. Non-vblank-synced flips: flip lands ~10-25% down the scanout (tear near top). | Replace with the phase lock. |
+| `U_PACING_APP_MIN_TIME_MS=10` | Min app time. With the 2 ms margin that's 12 ms > P at ≥90 Hz, so every prediction moves out one more frame (`u_pacing_app.c:346`). | Drop: +1 frame latency, does not limit FPS. |
+| `U_PACING_APP_IMMEDIATE_WAIT_FRAME_RETURN=1` | `xrWaitFrame` returns immediately (`u_pacing_app.c:511`). Predictions step +P per call and run ahead; the app then blocks in `wait_for_scheduled_free` (multi comp). | Drop: adds latency and GPU waste. |
+| `U_PACING_APP_USE_MIN_FRAME_PERIOD=1` | Disables Monado's automatic fallback to N·P when app cpu/draw/gpu > P (`u_pacing_app.c:302`). | Moot once a fixed divisor exists. |
+| `XRT_COMPOSITOR_SCALE_PERCENTAGE=140` | Default is 140. | No-op. |
+| `XRT_COMPOSITOR_COMPUTE=1` | Default is true on non-Android. | No-op. |
+| `XRT_DEBUG_GUI`, `XRT_CURATED_GUI` | SDL debug window. | Preference. Costs desktop GPU/CPU. |
+| `XRT_JSON_LOG`, `XRT_COMPOSITOR_PRINT_MODES`, `U_PACING_LIVE_STATS` | Logging only. | Harmless. |
+| `LH_DISCOVER_WAIT_MS=15000` | Always waits the full window at startup (`steamvr_lh.cpp:376`). | Startup cost only. Keep if trackers need it. |
+
+Older profiles: `FORCE_XCB=1` + `FORCE_WAYLAND_DIRECT=1` (`47475bb5`) means XCB *windowed*,
+not direct mode. `XRT_COMPOSITOR_FORCE_NVIDIA_DISPLAY="Valve Index"` is a prefix match against
+`"Valve Corporation Index HMD"` and never matches. The `\"Valve Index\"` variant also contains
+literal quote characters.
+
+### FPS limiter: feasibility
+- The multi compositor only moves a frame from scheduled to delivered once the system
+  display time is ≥ the frame's predicted display time - 0.5 ms
+  (`comp_multi_compositor.c:947`), and reprojects the latest delivered frame every refresh.
+  So a limiter only needs app pacing to predict every Nth vblank at a fixed phase. No IPC or
+  state-tracker change is needed.
+- Existing pieces: `calc_app_period` (N·P), `U_PACING_APP_ALIGN_PREDICTED_DISPLAY_TIME_TO_APP_PERIOD`.
+
+### Baseline run (unmodified 07c0fe1, profile env), `vblank-logs/20261208-010539`
+- Backend: **NVIDIA Direct-Mode** (`x11_direct_nvidia`, XWayland + `vkAcquireXlibDisplayEXT`).
+  The Index *is* enumerated by `VK_KHR_display` once the service has powered the HMD on (it is
+  absent from `vulkaninfo` while idle). So Monado holds **no DRM fd** on this backend, and the
+  `drmCrtcGetSequence` cross-check is unavailable.
+- Surface 2880x1600, `VK_FORMAT_A2B10G10R10_UNORM_PACK32`, **FIFO**, 2 images, swapchain created
+  with `PRESENT_ID_2` + `PRESENT_WAIT_2` flags.
+- `DESIRED_MODE=2` = **120 Hz**: pacer `estimated_frame_period` 8.332014 ms (refreshRate ≈
+  120019 mHz). `comp_time` 7.498812 ms (90%).
+- vblank event thread started. `VBlank Events` and `Multi Client Module` threads on
+  SCHED_FIFO 99 (CAP_SYS_NICE works).
+- Compositor timing (live stats): gpu median 0.099 ms / worst 0.471 ms, total_frame median
+  0.294 ms / worst 3.236 ms. One "missed frame by 80 ms" at startup only.
+- hello_xr reached FOCUSED; clean shutdown (`Server exiting: '0'`).
+- Harness gotchas fixed in run.sh: `XRT_NO_STDIN=1` (epoll rejects /dev/null stdin), the client's
+  stdin is a FIFO (hello_xr quits on EOF), and stale socket files are left to the service
+  (it removes them itself under its pidfile lock).
+
+### Open
+- Each relink drops CAP_SYS_NICE; `setcap` needs sudo after every build.
