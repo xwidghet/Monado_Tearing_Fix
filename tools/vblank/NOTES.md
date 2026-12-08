@@ -259,3 +259,110 @@ the unwrap-fit "drift" numbers are jitter, not a scroll.
 - Remaining: a re-plug can itself fail the EDID read; then that session still has no HMD and
   the next service start flips again. Not yet seen in practice.
 - `run.sh` checks for a `VLV` EDID; without one it continues unless `LH_EDID_RECOVER=0`.
+
+## Phase 2: flip lock, first attempt (2026-12-08 03:36), `vblank-logs/20261208-033606`
+
+### Frame stages with the REALTIME queue (run `-030718`, before the lock)
+- Normal frames: vkQueueSubmit p50 402 / p99 697 us, vkQueuePresentKHR p50 663 / p99 1308 us,
+  our code (wake -> submit) ~16 us, GPU 31 us. MEDIUM priority (`-031358`): submit 5 us,
+  present 75 us, but the flip becomes GPU-gated (~1.2 ms jitter) and preemption is lost.
+- GPU clock-down bursts every few seconds (0.5-2 s): submit p50 1231 / p99 4045 us, present
+  p50 955 / p99 4354 us. These push the flip past the period: the cyan flashes in the color
+  flip test.
+- `u_wait_until` is plain nanosleep aimed 50 us early (wakes 35 us early p50, 14 us spread).
+
+### What was built (`comp_flip_lock.c`, `XRT_COMPOSITOR_VBLANK_LOCK=1`)
+- PLL grid on FPO events (phase gain 1/8, period gain 1/128).
+- Present hold before `vk_queue_lock`: nanosleep to target - 150 us, then spin.
+  **Precision: present start - target p50 0.2 us, p99 0.4 us, max 2.8 us.**
+- Self calibration from present-wait "snapping": sweep the hold offset across the period
+  (50 us steps), take the completion-phase histogram peak as "flip in blanking", hold at the
+  centre of the offsets that snap.
+
+### Result: the snap model is wrong, lock unusable
+- Sweeps found different "snap" phases each time (1932, 6091, 2907, 2687, 2826 us); in LOCKED
+  only 14% of flips matched; the lock re-swept every ~3 s and finally failed.
+- The first sweep (no GPU burst, GPU 46 us) is a clean transfer function. Present phase p
+  (after FPO) -> wait return w:
+  - p 5622-7475: call ~620 us, w = p + ~800 us (linear, tearing flip).
+  - p 7525-7922: call ~640 us, w = p + ~1360 us (still linear, +560 us).
+  - p 7971-134 (wrapping): **call blocks ~1200 us**, w = p + ~1900 us (linear).
+  - p 187-688: **call blocks until ~phase 1250**, w ~1940 constant (the "snap" the sweep
+    found: a driver-blocked present, not a flip held for scanout).
+  - p 738-2038: call ~650 us, w = p + ~1360 us (linear).
+- So the driver **blocks vkQueuePresentKHR from ~380 us before the FPO event until ~1250 us
+  after it**, and present-wait latency changes with phase (800 vs 1360 us). Present-wait
+  return cannot say where the flip landed; the earlier "S ~ 1375 us = scanout start" claim
+  (run `-030718`) came from the same blocked-present effect and is withdrawn.
+- The FPO event's position in the blanking interval is unknown again (spec: first pixel of
+  the next refresh; earlier inference: blanking start).
+
+### Next: VK_EXT_present_timing
+- The 615.78 driver exposes `VK_EXT_present_timing` rev 3. On `VK_KHR_display` surfaces:
+  `presentTimingSupported`, `presentAtAbsoluteTimeSupported`, stage queries
+  `QUEUE_OPERATIONS_END` and **`IMAGE_FIRST_PIXEL_OUT`** (vulkaninfo, desktop display).
+  A per-present first-pixel-out timestamp from the driver is the ground truth the lock needs.
+
+## Phase 2b: present timing (2026-12-08 04:04-04:33)
+
+Monado support added (`XRT_COMPOSITOR_PRESENT_TIMING=1`: extension, feature, surface caps,
+swapchain flag, per-present stage queries, `vkGetPastPresentationTimingEXT` drained every
+frame into the log). The CPU-hold `comp_flip_lock` was superseded (see below); it is out of
+the build, the sources are left untracked.
+
+### On the HMD swapchain (driver 615.78.08)
+- `presentTimingSupported=1`, absolute 1, relative 0, stages `QUEUE_OPERATIONS_END` +
+  `IMAGE_FIRST_PIXEL_OUT`. Time domains DEVICE, SWAPCHAIN_LOCAL, PRESENT_STAGE_LOCAL (used),
+  calibrated to CLOCK_MONOTONIC with `vk_convert_swapchain_timestamps_to_host`, re-done every
+  64 frames (~14 ppm drift).
+- **`refreshInterval` = UINT64_MAX (VRR) from the first present on** (8332014 at swapchain
+  creation). The driver treats the HMD head as VRR: direct evidence for the root cause, even
+  though the DP-3 connector says `vrr_capable=0`.
+
+### Where blanking is (runs `-040452`, `-040727`, no target)
+- Presents ~0..+900 us after the display event get first-pixel-out at **event + 1.400-1.425
+  ms** (25 us histogram peak), = the EDID vblank 1.428 ms. Outside that window the flip is
+  immediate (FPO = present + ~500 us) and tears.
+- So the `FIRST_PIXEL_OUT` display event fires at **blanking start**; scanout of row 0 starts
+  one vblank later. Supported independently by the swapchain VBLANK counter incrementing at
+  the event. A narrow cluster at exactly the vblank length has no explanation if the event
+  were the scanout start. Still to confirm in the headset (one look, not a calibration).
+
+### Absolute target time: the driver flips exactly when asked (`-041005`, `-041459`)
+- `targetTime` with stage FIRST_PIXEL_OUT: FPO - target **p50 0.18 us, p99 0.27 us**;
+  present-wait returns 11 us after it. Sweep over -2.1..+4.0 ms (100 us steps, 60 frames
+  each): FPO = target at every phase (p10/p50/p90 all 0 us), the vblank grid unchanged.
+- In target mode FPO reports the flip time even inside blanking (no snap to scanout start),
+  so it can't locate blanking by itself; the location comes from the runs above.
+
+### Vblank lock (`XRT_COMPOSITOR_VBLANK_LOCK=1`, `XRT_COMPOSITOR_FLIP_OFFSET_US`, default 150)
+- target = desired present (the pacer puts it on the display event, -12 us p50, +-20 us) +
+  offset. No PLL needed: the display-control pacer already tracks the real period/phase.
+- Default near the **start** of blanking: an early miss is pacer jitter (tens of us) and
+  would tear in the last rows; a late flip (stall) has the rest of blanking left
+  (offset 150: ~1.29 ms of slack, offset 700: ~0.73 ms).
+
+| run | offset | frames | in blanking | late > 10 us | position in blanking p1/p50/p99 |
+|---|---|---|---|---|---|
+| `-041850` | 700 | 12135 | 99.143% | 109 | 686 / 698 / 724 us |
+| `-042242` | 700 | 12155 | 99.284% | 94 | 689 / 699 / 725 us |
+| `-042929` | 150 | 12166 | 99.260% | 97 | 137 / 147 / 171 us |
+| `-043330` | 150 | 4974 | 99.558% | 22 | 135 / 144 / 171 us |
+
+- On-time flips: zero drift, +-20 us around the target. Tear-row drift is gone.
+- Latency: present -> flip ~2.8 ms (the flip waits for blanking instead of tearing at once);
+  the frame's first fully visible scanout is the same as upstream's, whose rows above the
+  tear also waited for the next scanout. No added frame.
+
+### What's left: late flips = GPU memory clock switches
+- Late flips come in 0.1-0.2 s clusters every 5-14 s. Their GPU work is done ~2.5-2.9 ms
+  before the target, but vkQueueSubmit and vkQueuePresentKHR stall for ms; the present's
+  queue operation ends p50 +1.4..+2.2 ms after the target, so the flip tears (mostly rows
+  0-300).
+- `nvidia-smi` at 50 ms (`--nvsmi` in analyze.py, aligned via `clock_pair_ns`): GPU idles at
+  P3 / 5001 MHz memory and drops to **P5 / 810 MHz memory for ~0.5 s every 3-9 s**; the late
+  clusters sit on those switches (e.g. 42.25 s: 13+6 late, 75.24 s: 16+9). GPU time rises
+  4x (88 -> 370 us) during the dip. This is hello_xr's near-idle load; a real game keeps the
+  memory clock up. The extra slack of offset 150 doesn't help: stalls are longer than blanking.
+- Options (driver settings, user's call): PowerMizer "Prefer Maximum Performance" while in VR,
+  or test with a heavier client.
