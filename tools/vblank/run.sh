@@ -161,6 +161,10 @@ else
 	die "service CapEff=${CAP_EFF} lacks CAP_SYS_NICE; timing data would be invalid"
 fi
 
+# The HMD's EDID (mode timings for analyze.py), readable now that it is powered.
+python3 -I "${SRC_DIR}/tools/vblank/edid.py" --find VLV --save "${RUN_DIR}/hmd-edid.bin" ||
+	echo "run.sh: could not save the HMD EDID" >&2
+
 # 5. Start the client against the dev runtime. Its stdin is a FIFO we hold
 #    open (fd 3): hello_xr quits on EOF/keypress, so /dev/null won't do.
 mkfifo "${RUN_DIR}/client.stdin"

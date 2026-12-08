@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+# Copyright 2026, Monado contributors.
+# SPDX-License-Identifier: BSL-1.0
+"""Analyze a vblank timing log written with XRT_COMPOSITOR_VBLANK_LOG=1.
+
+Usage: analyze.py RUN_DIR [--skip SECONDS]
+
+Reads RUN_DIR/{meta.txt,frames.csv,vblank.csv} and, if present,
+RUN_DIR/hmd-edid.bin (saved by run.sh) for the mode's line time and vblank
+duration. Prints a summary, writes it to RUN_DIR/analysis.txt and writes
+per-frame phases to RUN_DIR/analysis-frames.csv.
+
+Phases are measured against a linear fit of the first-pixel-out (FPO) event
+times: phase 0 is FPO (first active row starts scanning out), the active area
+scans during [0, vactive * line_time), and the blanking interval is the
+vblank duration before the next FPO. A flip at phase p < active time tears at
+row p / line_time; a flip inside blanking does not tear.
+
+Flip time is not observed directly. Two proxies bracket it:
+  earliest = max(present_end, gpu_end), the flip cannot happen before both,
+  complete = vkWaitForPresent2KHR return, after the flip plus wake up latency.
+"""
+
+import csv
+import math
+import os
+import sys
+from collections import defaultdict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import edid  # noqa: E402
+
+
+# --- small stats helpers (stdlib only) ---------------------------------------
+
+
+def pct(values, p):
+    if not values:
+        return float("nan")
+    s = sorted(values)
+    k = (len(s) - 1) * p / 100.0
+    lo, hi = math.floor(k), math.ceil(k)
+    return s[lo] + (s[hi] - s[lo]) * (k - lo)
+
+
+def linfit(xs, ys):
+    """Least squares y = a + b x, returns (a, b)."""
+    n = len(xs)
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    b = sxy / sxx
+    return my - b * mx, b
+
+
+def fmt_dist(values, unit_div=1e3, unit="us"):
+    if not values:
+        return "n/a"
+    return (
+        f"p1 {pct(values, 1) / unit_div:9.3f}  p50 {pct(values, 50) / unit_div:9.3f}  "
+        f"p99 {pct(values, 99) / unit_div:9.3f}  max {max(values) / unit_div:9.3f} {unit}  (n={len(values)})"
+    )
+
+
+def unwrap(phases, period):
+    out = []
+    offset = 0.0
+    prev = None
+    for p in phases:
+        if prev is not None:
+            d = p - prev
+            if d > period / 2:
+                offset -= period
+            elif d < -period / 2:
+                offset += period
+        out.append(p + offset)
+        prev = p
+    return out
+
+
+# --- loading -----------------------------------------------------------------
+
+
+def load_meta(path):
+    meta = {}
+    with open(path) as f:
+        for line in f:
+            if "=" in line:
+                k, v = line.strip().split("=", 1)
+                meta[k] = v  # last value wins (swapchain may be recreated)
+    return meta
+
+
+def load_events(path):
+    rows = []
+    with open(path) as f:
+        for r in csv.DictReader(f):
+            rows.append((int(r["frame_id"]), r["event"], int(r["t_ns"]), int(r["value"])))
+    return rows
+
+
+# --- analysis ----------------------------------------------------------------
+
+
+class Grid:
+    """Fitted FPO grid: t(n) = t0 + n * period."""
+
+    def __init__(self, fpo_times, nominal_period):
+        t_first = fpo_times[0]
+        self.n = [round((t - t_first) / nominal_period) for t in fpo_times]
+        # Refine once with the fitted period, so long runs index correctly.
+        a, b = linfit(self.n, fpo_times)
+        self.n = [round((t - a) / b) for t in fpo_times]
+        self.t0, self.period = linfit(self.n, fpo_times)
+        self.residuals = [t - (self.t0 + n * self.period) for n, t in zip(self.n, fpo_times)]
+
+    def phase(self, t):
+        return (t - self.t0) % self.period
+
+    def index(self, t):
+        return (t - self.t0) / self.period
+
+    def next_fpo(self, t):
+        return self.t0 + math.ceil((t - self.t0) / self.period) * self.period
+
+
+def analyze(run_dir, skip_s):
+    out = []
+
+    def say(s=""):
+        out.append(s)
+        print(s)
+
+    meta = load_meta(os.path.join(run_dir, "meta.txt"))
+    nominal = int(meta["frame_interval_ns"])
+
+    mode = None
+    edid_path = os.path.join(run_dir, "hmd-edid.bin")
+    if os.path.exists(edid_path):
+        with open(edid_path, "rb") as f:
+            mode = edid.closest_mode(edid.parse_modes(f.read()), nominal)
+
+    vblank_rows = load_events(os.path.join(run_dir, "vblank.csv"))
+    frame_rows = load_events(os.path.join(run_dir, "frames.csv"))
+
+    fpo_all = [t for (_, ev, t, _) in vblank_rows if ev == "fpo"]
+    fpo_reg = {t: v for (_, ev, t, v) in vblank_rows if ev == "fpo"}
+    fpo_errors = sum(1 for (_, ev, _, _) in vblank_rows if ev == "fpo_error")
+    if len(fpo_all) < 10:
+        say("not enough FPO events")
+        return out
+
+    t_start = fpo_all[0] + int(skip_s * 1e9)
+    fpo = [t for t in fpo_all if t >= t_start]
+
+    say(f"run: {run_dir}")
+    say(f"present mode {meta.get('present_mode')}, images {meta.get('image_count')}, extent {meta.get('extent')}")
+    if mode:
+        say("mode: " + mode.describe())
+    else:
+        say("mode: no hmd-edid.bin, rows and vblank window unavailable")
+    say(f"skipped first {skip_s:.1f} s; FPO events {len(fpo)} (errors {fpo_errors})")
+    say()
+
+    # --- 1. vblank stream: true period, wake jitter, gaps ---
+    grid = Grid(fpo, nominal)
+    span_s = (fpo[-1] - fpo[0]) / 1e9
+    intervals = [b - a for a, b in zip(fpo, fpo[1:])]
+    missed = sum(round(d / grid.period) - 1 for d in intervals if d > 1.5 * grid.period)
+    reg_to_fpo = [t - fpo_reg[t] for t in fpo]
+    resid_abs = [abs(r) for r in grid.residuals]
+
+    say("== Vblank (first pixel out) stream ==")
+    say(f"span {span_s:.1f} s, fitted period {grid.period:.1f} ns ({1e9 / grid.period:.5f} Hz)")
+    say(f"Monado nominal {nominal} ns: error {nominal - grid.period:+.1f} ns/frame")
+    if mode:
+        say(f"EDID period {mode.period_ns:.1f} ns: error {mode.period_ns - grid.period:+.1f} ns/frame")
+    err = nominal - grid.period
+    if abs(err) > 0.01:
+        crossing_s = grid.period**2 / abs(err) / 1e9
+        say(f"open loop drift from nominal error: {err / grid.period * 1e9 / 1e6:+.4f} ms/s, "
+            f"full period crossing every {crossing_s:.1f} s")
+    say(f"interval        {fmt_dist(intervals)}")
+    say(f"fit residual    {fmt_dist(resid_abs)}  (CPU wake jitter around the grid)")
+    say(f"register->FPO   {fmt_dist(reg_to_fpo)}")
+    say(f"missed FPO events (gaps > 1.5 periods): {missed}")
+    say()
+
+    # --- 2. per frame ---
+    frames = defaultdict(dict)
+    for fid, ev, t, v in frame_rows:
+        frames[fid][ev] = (t, v)
+
+    rows = []
+    for fid in sorted(frames):
+        f = frames[fid]
+        if not all(k in f for k in ("present_begin", "present_end", "wait_end", "gpu_end", "desired_present")):
+            continue
+        if f["present_begin"][0] < t_start or f["wait_end"][0] > fpo[-1]:
+            continue
+        pb, pe = f["present_begin"][0], f["present_end"][0]
+        we, wres = f["wait_end"]
+        ge = f["gpu_end"][0]
+        earliest = max(pe, ge)
+        rows.append({
+            "frame_id": fid,
+            "t": pb,
+            "present_begin": pb,
+            "present_end": pe,
+            "gpu_end": ge,
+            "earliest": earliest,
+            "wait_begin": f.get("wait_begin", (we, 0))[0],
+            "wait_end": we,
+            "wait_result": wres,
+            "desired": f["desired_present"][0],
+            "wake_pred": f.get("wake_up", (0, 0))[0],
+            "woke": f.get("mark_wake_up", (0, 0))[0],
+            "pacer_vblank": f.get("pacer_vblank", (0, 0))[0],
+            "counter": f.get("present_counter", (0, None))[1],
+        })
+
+    if len(rows) < 10:
+        say("not enough complete frames")
+        return out
+
+    P = grid.period
+    for r in rows:
+        r["ph_earliest"] = grid.phase(r["earliest"])
+        r["ph_wait_end"] = grid.phase(r["wait_end"])
+        r["ph_present_end"] = grid.phase(r["present_end"])
+        r["ph_desired"] = grid.phase(r["desired"])
+        r["complete_lat"] = r["wait_end"] - r["earliest"]
+        r["present_to_fpo"] = grid.next_fpo(r["wait_end"]) - r["present_begin"]
+        if r["pacer_vblank"]:
+            r["pacer_anchor_err"] = r["pacer_vblank"] - (grid.t0 + round(grid.index(r["pacer_vblank"])) * P)
+
+    def signed(ph):
+        return ph - P if ph > P / 2 else ph
+
+    frame_dt = [b["t"] - a["t"] for a, b in zip(rows, rows[1:])]
+    say("== Frames ==")
+    say(f"frames analyzed {len(rows)}, interval {fmt_dist(frame_dt)}")
+    bad_wait = sum(1 for r in rows if r["wait_result"] != 0)
+    long_wait = sum(1 for r in rows if r["wait_end"] - r["wait_begin"] > P)
+    say(f"present wait non-success {bad_wait}, waits longer than a period {long_wait}")
+    say()
+
+    say("-- Is the flip tied to vblank or to the present? --")
+    say("phase = time after the fitted FPO grid, in us (period %.1f us)" % (P / 1e3))
+    say(f"phase(earliest flip)   {fmt_dist([r['ph_earliest'] for r in rows])}")
+    say(f"phase(wait return)     {fmt_dist([r['ph_wait_end'] for r in rows])}")
+    say(f"wait return - earliest {fmt_dist([r['complete_lat'] for r in rows])}")
+    _, sync_slope = linfit([r["ph_earliest"] for r in rows], [r["complete_lat"] for r in rows])
+    say(f"slope of (wait return - earliest) vs phase(earliest): {sync_slope:+.3f}")
+    say("  vblank-synced FIFO: wait returns just after an FPO (phase near 0), slope near -1")
+    say("  immediate flip:     wait returns a short time after earliest at any phase, slope near 0")
+    say()
+
+    say("-- Per second medians (phase in us after FPO) --")
+    say("   sec  frames  earliest  wait_ret  desired  present_call")
+    by_sec = defaultdict(list)
+    for r in rows:
+        by_sec[int((r["t"] - rows[0]["t"]) // 1_000_000_000)].append(r)
+    for sec in sorted(by_sec):
+        rs = by_sec[sec]
+        say(f"  {sec:4d}  {len(rs):6d}  {pct([r['ph_earliest'] for r in rs], 50) / 1e3:8.1f}  "
+            f"{pct([r['ph_wait_end'] for r in rs], 50) / 1e3:8.1f}  "
+            f"{pct([signed(r['ph_desired']) for r in rs], 50) / 1e3:7.1f}  "
+            f"{pct([r['present_end'] - r['present_begin'] for r in rs], 50) / 1e3:12.1f}")
+    say()
+
+    if missed:
+        gaps = [(a, b - a) for a, b in zip(fpo, fpo[1:]) if b - a > 1.5 * grid.period]
+        say("FPO gaps (s after start, ms): " +
+            ", ".join(f"{(a - fpo[0]) / 1e9:.2f}:{d / 1e6:.1f}" for a, d in gaps[:20]))
+        say()
+
+    say("-- Pacer --")
+    say(f"phase(desired present) signed {fmt_dist([signed(r['ph_desired']) for r in rows])}")
+    anchor = [r["pacer_anchor_err"] for r in rows if "pacer_anchor_err" in r]
+    say(f"pacer anchor vs grid signed   {fmt_dist(anchor)}")
+    woke_late = [r["woke"] - r["wake_pred"] for r in rows if r["woke"] and r["wake_pred"]]
+    say(f"woke - predicted wake         {fmt_dist(woke_late)}")
+    say()
+
+    # Swapchain counter consistency: counter delta vs FPO index delta.
+    cnt = [(r["present_end"], r["counter"]) for r in rows if r["counter"]]
+    if len(cnt) > 10:
+        mism = 0
+        for (ta, ca), (tb, cb) in zip(cnt, cnt[1:]):
+            if (cb - ca) != round(grid.index(tb)) - round(grid.index(ta)):
+                mism += 1
+        say(f"swapchain vblank counter: delta disagrees with FPO grid on {mism}/{len(cnt) - 1} frame pairs")
+        say()
+
+    # --- 3. tear row, drift, vblank hits ---
+    for proxy in ("ph_earliest", "ph_wait_end"):
+        phases = [r[proxy] for r in rows]
+        times_s = [(r["t"] - rows[0]["t"]) / 1e9 for r in rows]
+        unwrapped = unwrap(phases, P)
+        _, slope = linfit(times_s, unwrapped)  # ns of phase per second
+        say(f"== Tear model using {proxy} ==")
+        say(f"phase drift {slope / 1e3:+.3f} us/s  ({slope / P:+.5f} periods/s)")
+        if mode:
+            active_ns = mode.vactive * mode.line_time_ns
+            in_vblank = sum(1 for p in phases if p >= active_ns)
+            say(f"row drift {slope / mode.line_time_ns:+.2f} rows/s")
+            say(f"flips in vblank (no tear): {in_vblank}/{len(phases)} = {100.0 * in_vblank / len(phases):.2f}%")
+            rows_hit = [p / mode.line_time_ns for p in phases if p < active_ns]
+            bins = [0] * 16
+            for row in rows_hit:
+                bins[min(int(row * 16 / mode.vactive), 15)] += 1
+            say("tear row histogram (16 bands of %d rows):" % (mode.vactive // 16))
+            for i, c in enumerate(bins):
+                lo = i * mode.vactive // 16
+                bar = "#" * int(60 * c / max(1, max(bins)))
+                say(f"  rows {lo:4d}-{lo + mode.vactive // 16 - 1:4d} {c:7d} {bar}")
+        say()
+
+    say("== Latency ==")
+    say(f"present_begin -> next FPO after wait return {fmt_dist([r['present_to_fpo'] for r in rows])}")
+    say(f"present call duration {fmt_dist([r['present_end'] - r['present_begin'] for r in rows])}")
+
+    with open(os.path.join(run_dir, "analysis-frames.csv"), "w", newline="") as f:
+        keys = ["frame_id", "t", "ph_earliest", "ph_wait_end", "ph_present_end", "ph_desired",
+                "complete_lat", "present_to_fpo", "wait_result", "counter"]
+        w = csv.writer(f)
+        w.writerow(keys)
+        for r in rows:
+            w.writerow([r[k] for k in keys])
+
+    return out
+
+
+def main(argv):
+    if not argv:
+        print(__doc__, file=sys.stderr)
+        return 2
+    run_dir = argv[0]
+    skip_s = 2.0
+    if "--skip" in argv:
+        skip_s = float(argv[argv.index("--skip") + 1])
+    out = analyze(run_dir, skip_s)
+    with open(os.path.join(run_dir, "analysis.txt"), "w") as f:
+        f.write("\n".join(out) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
