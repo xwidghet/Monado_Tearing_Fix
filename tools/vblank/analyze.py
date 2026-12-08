@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSL-1.0
 """Analyze a vblank timing log written with XRT_COMPOSITOR_VBLANK_LOG=1.
 
-Usage: analyze.py RUN_DIR [--skip SECONDS]
+Usage: analyze.py RUN_DIR [--skip SECONDS] [--bin SECONDS] [--quiet]
 
 Reads RUN_DIR/{meta.txt,frames.csv,vblank.csv} and, if present,
 RUN_DIR/hmd-edid.bin (saved by run.sh) for the mode's line time and vblank
@@ -141,12 +141,13 @@ class Grid:
         return self.t0 + math.ceil((t - self.t0) / self.period) * self.period
 
 
-def analyze(run_dir, skip_s):
+def analyze(run_dir, skip_s, bin_s=1.0, quiet=False):
     out = []
 
     def say(s=""):
         out.append(s)
-        print(s)
+        if not quiet:
+            print(s)
 
     meta = load_meta(os.path.join(run_dir, "meta.txt"))
     nominal = int(meta["frame_interval_ns"])
@@ -234,6 +235,8 @@ def analyze(run_dir, skip_s):
             "woke": f.get("mark_wake_up", (0, 0))[0],
             "pacer_vblank": f.get("pacer_vblank", (0, 0))[0],
             "counter": f.get("present_counter", (0, None))[1],
+            "submit_end": f.get("mark_submit_end", (pb, 0))[0],
+            "gpu_dur": ge - f["gpu_start"][0] if "gpu_start" in f else 0,
         })
 
     if len(rows) < 10:
@@ -273,17 +276,21 @@ def analyze(run_dir, skip_s):
     say("  immediate flip:     wait returns a short time after earliest at any phase, slope near 0")
     say()
 
-    say("-- Per second medians (phase in us after FPO) --")
-    say("   sec  frames  earliest  wait_ret  desired  present_call")
-    by_sec = defaultdict(list)
+    say(f"-- Medians per {bin_s:g} s (phase in us after FPO) --")
+    say("     t  frames   submit  pres_beg  pres_end  wait_ret  earliest  gpu_dur  desired")
+    by_bin = defaultdict(list)
     for r in rows:
-        by_sec[int((r["t"] - rows[0]["t"]) // 1_000_000_000)].append(r)
-    for sec in sorted(by_sec):
-        rs = by_sec[sec]
-        say(f"  {sec:4d}  {len(rs):6d}  {pct([r['ph_earliest'] for r in rs], 50) / 1e3:8.1f}  "
-            f"{pct([r['ph_wait_end'] for r in rs], 50) / 1e3:8.1f}  "
-            f"{pct([signed(r['ph_desired']) for r in rs], 50) / 1e3:7.1f}  "
-            f"{pct([r['present_end'] - r['present_begin'] for r in rs], 50) / 1e3:12.1f}")
+        by_bin[int((r["t"] - rows[0]["t"]) // int(bin_s * 1e9))].append(r)
+
+    def med_ph(rs, key):
+        return pct([grid.phase(r[key]) for r in rs], 50) / 1e3
+
+    for b in sorted(by_bin):
+        rs = by_bin[b]
+        say(f"  {b * bin_s:6.2f}  {len(rs):4d}  {med_ph(rs, 'submit_end'):7.1f}  {med_ph(rs, 'present_begin'):8.1f}  "
+            f"{med_ph(rs, 'present_end'):8.1f}  {med_ph(rs, 'wait_end'):8.1f}  {med_ph(rs, 'earliest'):8.1f}  "
+            f"{pct([r['gpu_dur'] for r in rs], 50) / 1e3:7.1f}  "
+            f"{pct([signed(r['ph_desired']) for r in rs], 50) / 1e3:7.1f}")
     say()
 
     if missed:
@@ -361,9 +368,16 @@ def main(argv):
     skip_s = 2.0
     if "--skip" in argv:
         skip_s = float(argv[argv.index("--skip") + 1])
-    out = analyze(run_dir, skip_s)
-    with open(os.path.join(run_dir, "analysis.txt"), "w") as f:
+    bin_s = 1.0
+    if "--bin" in argv:
+        bin_s = float(argv[argv.index("--bin") + 1])
+    quiet = "--quiet" in argv
+    out = analyze(run_dir, skip_s, bin_s, quiet)
+    path = os.path.join(run_dir, "analysis.txt")
+    with open(path, "w") as f:
         f.write("\n".join(out) + "\n")
+    if quiet:
+        print(f"wrote {path} ({len(out)} lines)")
     return 0
 
 

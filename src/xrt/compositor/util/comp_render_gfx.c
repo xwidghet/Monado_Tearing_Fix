@@ -114,6 +114,8 @@ struct gfx_mesh_data
  */
 
 DEBUG_GET_ONCE_BOOL_OPTION(tear_test, "XRT_COMPOSITOR_TEAR_TEST", false)
+DEBUG_GET_ONCE_BOOL_OPTION(tear_test_flash, "XRT_COMPOSITOR_TEAR_TEST_FLASH", true)
+DEBUG_GET_ONCE_NUM_OPTION(tear_test_step, "XRT_COMPOSITOR_TEAR_TEST_STEP", 48)
 
 static const VkClearColorValue background_color_idle = {
     .float32 = {0.0f, 0.0f, 0.0f, 1.0f},
@@ -509,9 +511,11 @@ crg_clear_output(struct render_gfx *render, const struct comp_render_dispatch_da
 
 /*!
  * Debug, `XRT_COMPOSITOR_TEAR_TEST`: ignore all layers, alternate the
- * background between two greys every frame and draw a bright bar per eye that
- * moves sideways each frame. A tear shows up as a break in the bars and an
- * edge in the background at the row where the flip landed.
+ * background between two greys every frame (`XRT_COMPOSITOR_TEAR_TEST_FLASH`)
+ * and draw a bright bar per eye that moves sideways
+ * `XRT_COMPOSITOR_TEAR_TEST_STEP` pixels each frame. A tear shows up as a
+ * break in the bars and an edge in the background at the row where the flip
+ * landed.
  */
 static void
 crg_tear_test_output(struct render_gfx *render, const struct comp_render_dispatch_data *d)
@@ -527,10 +531,13 @@ crg_tear_test_output(struct render_gfx *render, const struct comp_render_dispatc
 	struct vk_bundle *vk = render->r->vk;
 	VkRect2D area = d->target.gfx.rtr->render_area;
 
-	render_gfx_begin_target(render, d->target.gfx.rtr, &backgrounds[frame & 1]);
+	// Flashing off: constant lighter grey, so a dark seam stands out.
+	uint32_t background = debug_get_bool_option_tear_test_flash() ? (frame & 1) : 1;
+	render_gfx_begin_target(render, d->target.gfx.rtr, &backgrounds[background]);
 
+	// Bar moves this many pixels per frame, the size of the break at a tear.
 	const uint32_t bar_width = 64;
-	const uint32_t step = 48;
+	const uint32_t step = (uint32_t)debug_get_num_option_tear_test_step();
 	const uint32_t half = area.extent.width / 2;
 	const uint32_t x = (frame * step) % (half - bar_width);
 
