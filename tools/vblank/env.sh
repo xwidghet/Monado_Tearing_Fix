@@ -33,7 +33,7 @@ export STEAMVR_LH_ENABLE=1
 # Fork additions, not in the Envision profile.
 # Pin the HMD to its 120 Hz-only EDID (edid_id 10). It has a single mode, so
 # XRT_COMPOSITOR_DESIRED_MODE is not needed (index 2 would only log an error).
-export LH_SETTINGS="driver_lighthouse/forceSoloEdid=1;steamvr/preferredRefreshRate=120"
+export LH_REFRESH_RATE=120
 unset XRT_COMPOSITOR_DESIRED_MODE
 # LH_EDID_RECOVER defaults to 1: if the GPU only has NVIDIA's fallback EDID for
 # the HMD, the service makes the HMD re-plug its display link at startup (see

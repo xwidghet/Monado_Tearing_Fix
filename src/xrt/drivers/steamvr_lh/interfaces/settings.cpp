@@ -28,6 +28,9 @@ DEBUG_GET_ONCE_FLOAT_OPTION(lh_default_brightness, "LH_DEFAULT_BRIGHTNESS", 1.0)
 DEBUG_GET_ONCE_BOOL_OPTION(lh_standby_on_exit, "LH_STANDBY_ON_EXIT", false)
 // Driver setting overrides, "section/key=value;section/key=value", e.g. "driver_lighthouse/forceSoloEdid=1".
 DEBUG_GET_ONCE_OPTION(lh_settings, "LH_SETTINGS", nullptr)
+// Pin the HMD to its single-mode EDID for this refresh rate (Index: 80, 90, 120 or 144); 0 keeps the combined EDID.
+// Shorthand for LH_SETTINGS="driver_lighthouse/forceSoloEdid=1;steamvr/preferredRefreshRate=<hz>".
+DEBUG_GET_ONCE_NUM_OPTION(lh_refresh_rate, "LH_REFRESH_RATE", 0)
 /*
  * Make the HMD re-plug its display link at startup when the GPU has no EDID from it.
  *
@@ -198,6 +201,11 @@ Settings::GetBool(const char *pchSection, const char *pchSettingsKey, vr::EVRSet
 		return *value == "1" || *value == "true";
 	}
 
+	if (pchSection == "driver_lighthouse"sv && pchSettingsKey == "forceSoloEdid"sv &&
+	    debug_get_num_option_lh_refresh_rate() > 0) {
+		return true;
+	}
+
 	if (pchSection == std::string_view{vr::k_pch_Power_Section} && pchSettingsKey == "powerOffOnExit"sv)
 		return debug_get_bool_option_lh_standby_on_exit();
 
@@ -226,6 +234,9 @@ Settings::GetFloat(const char *pchSection, const char *pchSettingsKey, vr::EVRSe
 	}
 
 	if (!strcmp(pchSection, vr::k_pch_SteamVR_Section)) {
+		if (!strcmp(pchSettingsKey, "preferredRefreshRate")) {
+			return (float)debug_get_num_option_lh_refresh_rate();
+		}
 		if (!strcmp(pchSettingsKey, "analogGain")) {
 			return analog_gain;
 		}

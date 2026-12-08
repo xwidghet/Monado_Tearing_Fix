@@ -246,6 +246,7 @@ the unwrap-fit "drift" numbers are jitter, not a scroll.
   - `LH_SETTINGS="section/key=value;..."` overrides driver settings. Used to pin
     `driver_lighthouse/forceSoloEdid=1;steamvr/preferredRefreshRate=120` = edid 10, a
     120 Hz-only EDID (period 8.332014 ms), which replaces `XRT_COMPOSITOR_DESIRED_MODE=2`.
+    Shorthand: `LH_REFRESH_RATE=120` (80/90/120/144; 0 = combined EDID, the default).
   - `LH_EDID_RECOVER=1`: the shim reads the HMD's current config from the driver's
     `Current VideoMode EdidId=.. HDCP14LegacyCompat=..` log line. If no DRM connector has a
     `VLV` EDID it answers the HDCP 1.4 legacy flag inverted, so the HMD re-plugs with the
