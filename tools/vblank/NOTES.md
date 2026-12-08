@@ -425,3 +425,39 @@ it was never committed.
   early, in the last rows, and probably inside blanking given the CPU's wake latency (the
   120 Hz latched-flip data put hardware blanking start ~16 us before the CPU-seen event).
 - 90 Hz not re-run at offset 10 (4.2 ms of blanking).
+
+## FPS limiter: `U_PACING_APP_REFRESH_DIVISOR` (2026-12-08 05:15-05:25)
+- Option in `u_pacing_app.c` (service side, so it covers every IPC client: OpenXR apps,
+  xrizer/OpenVR games, overlays). Default 1 is off: same code path as upstream, plus one
+  debug-level log line. N >= 2: the app runs at refresh / N, the compositor keeps
+  reprojecting at the full rate (like SteamVR's fixed throttling). Also a u_var
+  ("Refresh divisor") under "App timing info" in the debug GUI.
+- How it works:
+  - `calc_app_period` starts at N·P instead of P. If the app can't make that, it still grows
+    by one P at a time, e.g. 120/2 → 40 fps, not 30.
+  - New `predict_display_time_divided`: next display = last returned + app period, snapped to
+    the compositor's vblank grid (its last predicted display time). After a stall it catches
+    up in whole app periods. If there isn't time for the app work, it skips a whole app period.
+  - Upstream's `val <= last_returned + app_period/2` step gives 1P or 3P spacing at
+    app_period = 2P, depending on µs jitter between the last sample and the last returned time.
+  - Immediate wait-frame return is ignored while dividing: the wake-up time is the limiter.
+- `-052000`, hello_xr, 120 Hz, N=2, `U_PACING_APP_LOG=debug`, analysed with
+  `tools/vblank/app_pacing.py`:
+  - 3351 frames, **60.01 fps** (target 60.01);
+  - display-time spacing **exactly 2 refreshes for 3350/3350**;
+  - spacing off the refresh grid p50 2.2 µs, p99 16.9 µs, max 60 µs;
+  - app sleeps p50 16.1 ms per frame, never skipped sleep;
+  - wakes 16.58 ms before display = 1 ms min app time + 2 ms margin + the compositor's
+    wake→display (13.6 ms), the same budget as without the divisor, so **no added latency**.
+  - Vblank lock unaffected: 6811/6823 flips in blanking (99.82%), 1 late (a 23 ms stall).
+    The other 11 are 1–4 µs *early* (in the last rows), like the 3 in `-051059`, and probably
+    inside real blanking (hardware blanking starts ~16 µs before the CPU-seen event).
+- `-052216`, same, plus the active Envision profile's options
+  `U_PACING_APP_IMMEDIATE_WAIT_FRAME_RETURN=1`, `U_PACING_APP_MIN_TIME_MS=10`,
+  `U_PACING_APP_USE_MIN_FRAME_PERIOD=1`, and `XRT_APP_FRAME_LAG_LOG_AS_LEVEL=warn`:
+  - 60.01 fps, 3283/3283 on cadence, 0 frames delivered late;
+  - the multi compositor showed 4 frames off their predicted refresh, all in the first frames
+    of the session, none after;
+  - but `MIN_TIME_MS=10` makes the app wake **25.58 ms** before display instead of 16.58:
+    +9 ms of latency for nothing. Drop it. The other two do nothing while dividing; with
+    divisor 1, immediate return takes away xrWaitFrame's throttling.
