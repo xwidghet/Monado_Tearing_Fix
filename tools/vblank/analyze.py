@@ -3,7 +3,11 @@
 # SPDX-License-Identifier: BSL-1.0
 """Analyze a vblank timing log written with XRT_COMPOSITOR_VBLANK_LOG=1.
 
-Usage: analyze.py RUN_DIR [--skip SECONDS] [--bin SECONDS] [--quiet]
+Usage: analyze.py RUN_DIR [--skip SECONDS] [--bin SECONDS] [--hidden-rows N] [--quiet]
+
+--hidden-rows N: rows at the top and at the bottom of the panel that are
+outside the lens view (Index: ~10-15%, 160-240 rows); a flip there or in
+vblank is not visible.
 
 Reads RUN_DIR/{meta.txt,frames.csv,vblank.csv} and, if present,
 RUN_DIR/hmd-edid.bin (saved by run.sh) for the mode's line time and vblank
@@ -141,7 +145,7 @@ class Grid:
         return self.t0 + math.ceil((t - self.t0) / self.period) * self.period
 
 
-def analyze(run_dir, skip_s, bin_s=1.0, quiet=False):
+def analyze(run_dir, skip_s, bin_s=1.0, quiet=False, hidden_rows=0):
     out = []
 
     def say(s=""):
@@ -334,6 +338,19 @@ def analyze(run_dir, skip_s, bin_s=1.0, quiet=False):
             shift = (active_ns - start) % P
             say(f"best case with a pure phase shift: {100.0 * frac:.2f}% inside a {mode.vblank_ns / 1e3:.0f} us "
                 f"window (shift flips by {shift / 1e3:+.0f} us mod period)")
+            if hidden_rows > 0:
+                # Rows outside the lens view: bottom rows + vblank + top rows of the next scanout.
+                hid_ns = hidden_rows * mode.line_time_ns
+                hid_start = active_ns - hid_ns
+                in_hidden = sum(1 for p in phases if p >= hid_start or p < hid_ns)
+                width = mode.vblank_ns + 2 * hid_ns
+                frac_h, start_h = best_window(phases, P, width)
+                shift_h = (hid_start - start_h) % P
+                say(f"hidden window ({hidden_rows} rows top and bottom + vblank = {width / 1e3:.0f} us, "
+                    f"phase {hid_start / 1e3:.0f} us..{(hid_start + width - P) / 1e3:.0f} us next frame):")
+                say(f"  flips hidden now: {in_hidden}/{len(phases)} = {100.0 * in_hidden / len(phases):.2f}%")
+                say(f"  best case with a pure phase shift: {100.0 * frac_h:.2f}% "
+                    f"(shift flips by {shift_h / 1e3:+.0f} us mod period)")
             rows_hit = [p / mode.line_time_ns for p in phases if p < active_ns]
             bins = [0] * 16
             for row in rows_hit:
@@ -372,7 +389,10 @@ def main(argv):
     if "--bin" in argv:
         bin_s = float(argv[argv.index("--bin") + 1])
     quiet = "--quiet" in argv
-    out = analyze(run_dir, skip_s, bin_s, quiet)
+    hidden_rows = 0
+    if "--hidden-rows" in argv:
+        hidden_rows = int(argv[argv.index("--hidden-rows") + 1])
+    out = analyze(run_dir, skip_s, bin_s, quiet, hidden_rows)
     path = os.path.join(run_dir, "analysis.txt")
     with open(path, "w") as f:
         f.write("\n".join(out) + "\n")
