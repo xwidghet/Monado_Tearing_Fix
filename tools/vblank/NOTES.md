@@ -307,8 +307,8 @@ the unwrap-fit "drift" numbers are jitter, not a scroll.
 
 Monado support added (`XRT_COMPOSITOR_PRESENT_TIMING=1`: extension, feature, surface caps,
 swapchain flag, per-present stage queries, `vkGetPastPresentationTimingEXT` drained every
-frame into the log). The CPU-hold `comp_flip_lock` was superseded (see below); it is out of
-the build, the sources are left untracked.
+frame into the log). The CPU-hold `comp_flip_lock` was superseded (see below) and deleted;
+it was never committed.
 
 ### On the HMD swapchain (driver 615.78.08)
 - `presentTimingSupported=1`, absolute 1, relative 0, stages `QUEUE_OPERATIONS_END` +

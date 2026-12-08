@@ -113,7 +113,9 @@ struct comp_settings
 	 * Time every flip to land a fixed time after vertical blanking starts,
 	 * using VK_EXT_present_timing absolute present times. For drivers that
 	 * flip without waiting for vblank (seen on NVIDIA with VRR capable
-	 * heads), where FIFO alone tears. Off: presentation is unchanged.
+	 * heads), where FIFO alone tears. On by default where the swapchain
+	 * supports it; off (`XRT_COMPOSITOR_VBLANK_LOCK=0`): presentation is
+	 * unchanged.
 	 */
 	bool vblank_lock;
 

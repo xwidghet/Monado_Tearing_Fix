@@ -201,24 +201,6 @@ class Grid:
         return self.t0 + math.ceil((t - self.t0) / self.period) * self.period
 
 
-LOCK_STATES = ["LEARN", "SCAN", "LOCKED", "FAILED"]
-LOCK_RESULTS = ["none", "snapped", "late", "early"]
-SNAP_TOL_NS = 100000
-
-
-def snap_phase(phases, period):
-    """Phase where present-wait returns pile up: flips inside blanking."""
-    hist = defaultdict(int)
-    for p in phases:
-        hist[int(p // 50000)] += 1
-    nbins = int(math.ceil(period / 50000))
-    peak = max(range(nbins), key=lambda b: hist[(b - 1) % nbins] + hist[b] + hist[(b + 1) % nbins])
-    ref = peak * 50000 + 25000
-    near = [((p - ref + period / 2) % period) - period / 2 for p in phases]
-    near = [d for d in near if abs(d) <= 125000]
-    return (ref + sum(near) / max(1, len(near))) % period, len(near)
-
-
 def signed_phase(grid, t):
     p = grid.phase(t)
     return p - grid.period if p > grid.period / 2 else p
@@ -378,122 +360,6 @@ def present_timing_report(say, frames, rows, grid):
     say()
 
 
-def lock_report(say, frames, rows, grid, mode, t0, run_dir):
-    P = grid.period
-
-    say("== Flip lock ==")
-    # Timeline over all frames, including the skipped start.
-    state = None
-    for fid in sorted(frames):
-        f = frames[fid]
-        if "lock_result" not in f or "wait_end" not in f:
-            continue
-        t_s = (f["wait_end"][0] - t0) / 1e9
-        s = f["lock_result"][1] >> 8
-        if s != state:
-            say(f"  {t_s:7.2f} s  state {LOCK_STATES[s]}")
-            state = s
-        if "lock_window" in f:
-            h1, h2 = f["lock_window"][0], f["lock_window"][1]
-            say(f"  {t_s:7.2f} s  sweep: snap phase {f['lock_snap'][0] / 1e3:.1f} us, present window "
-                f"{h1 / 1e3:.1f} .. {h2 / 1e3:.1f} us ({(h2 - h1) / 1e3:.0f} us wide), hold at "
-                f"{(h1 + h2) / 2e3:.1f} us")
-
-    # Sweep frames are presented at exact times across the period: the driver's
-    # response to present phase, without any other change.
-    scan = [r for r in rows if r["lock"] is not None and (r["lock"] >> 8) == 1 and r["hold_target"]]
-    if scan:
-        say(f"-- Sweep frames ({len(scan)}): response to present phase (250 us bins, us) --")
-        say("  phase(pres_beg)    n  burst  present call p50   wait-pres_beg p10/p50/p90   "
-            "phase(wait) p10/p50/p90")
-        sb = defaultdict(list)
-        for r in scan:
-            sb[int(grid.phase(r["present_begin"]) // 250000)].append(r)
-        for b in sorted(sb):
-            rs = sb[b]
-            k = [r["wait_end"] - r["present_begin"] for r in rs]
-            pw = [r["ph_wait_end"] for r in rs]
-            call = [r["present_end"] - r["present_begin"] for r in rs]
-            burst = sum(1 for r in rs if r["gpu_dur"] > 150e3)
-            say(f"  {b * 250:5d}-{b * 250 + 250:5d}  {len(rs):4d}  {burst:5d}  {pct(call, 50) / 1e3:16.1f}   "
-                f"{pct(k, 10) / 1e3:7.0f} {pct(k, 50) / 1e3:7.0f} {pct(k, 90) / 1e3:7.0f}   "
-                f"{pct(pw, 10) / 1e3:7.0f} {pct(pw, 50) / 1e3:7.0f} {pct(pw, 90) / 1e3:7.0f}")
-        say()
-        with open(os.path.join(run_dir, "analysis-sweep.csv"), "w", newline="") as f:
-            w = csv.writer(f)
-            w.writerow(["t_s", "h_us", "ph_pres_beg_us", "call_us", "ph_pres_end_us", "wait_minus_pb_us",
-                        "ph_wait_us", "gpu_us"])
-            for r in scan:
-                w.writerow([f"{(r['t'] - t0) / 1e9:.3f}", f"{r['hold_h'] / 1e3:.0f}",
-                            f"{grid.phase(r['present_begin']) / 1e3:.0f}",
-                            f"{(r['present_end'] - r['present_begin']) / 1e3:.0f}",
-                            f"{grid.phase(r['present_end']) / 1e3:.0f}",
-                            f"{(r['wait_end'] - r['present_begin']) / 1e3:.0f}",
-                            f"{r['ph_wait_end'] / 1e3:.0f}", f"{r['gpu_dur'] / 1e3:.0f}"])
-
-    locked = [r for r in rows if r["lock"] is not None and (r["lock"] >> 8) == 2]
-    say(f"analyzed frames LOCKED: {len(locked)}/{len(rows)}")
-    if len(locked) < 10:
-        say()
-        return
-
-    counts = defaultdict(int)
-    for r in locked:
-        counts[r["lock"] & 0xf] += 1
-    on_time = [r for r in locked if (r["lock"] >> 4) & 1]
-    say("lock classification: " + ", ".join(f"{LOCK_RESULTS[k]} {counts[k]}" for k in sorted(counts)) +
-        f"; held on time {len(on_time)}")
-    held = [r for r in locked if r["hold_target"]]
-    say(f"present start - hold target  {fmt_dist([r['present_begin'] - r['hold_target'] for r in held])}")
-    not_held = len(locked) - len(held)
-    say(f"not held (frame ready after target): {not_held}")
-    say(f"hold offset                  {fmt_dist([r['hold_h'] for r in locked])}")
-    tq = len(locked) // 4
-    say(f"hold offset median first/last quarter: {pct([r['hold_h'] for r in locked[:tq]], 50) / 1e3:.1f} / "
-        f"{pct([r['hold_h'] for r in locked[-tq:]], 50) / 1e3:.1f} us")
-
-    ph_pb = [grid.phase(r["present_begin"]) for r in locked]
-    times_s = [(r["t"] - locked[0]["t"]) / 1e9 for r in locked]
-    _, slope = linfit(times_s, unwrap(ph_pb, P))
-    say(f"present start phase drift {slope / 1e3:+.3f} us/s (0 when locked)")
-
-    # Independent of the lock: snap phase from the data, tear row from wait return.
-    ph_wait = [r["ph_wait_end"] for r in locked]
-    S, n_near = snap_phase(ph_wait, P)
-    say(f"snap phase from data {S / 1e3:.1f} us ({n_near} frames within 125 us)")
-    say()
-
-    say("-- Tear model using the snap phase (LOCKED frames) --")
-    say("snapped wait return = flip inside blanking, otherwise tear row = (phase(wait) - snap) / line")
-    d_all = [((p - S + P / 2) % P) - P / 2 for p in ph_wait]
-    snapped = sum(1 for d in d_all if abs(d) <= SNAP_TOL_NS)
-    say(f"flips in blanking (snapped within {SNAP_TOL_NS / 1e3:.0f} us): {snapped}/{len(locked)} = "
-        f"{100.0 * snapped / len(locked):.2f}%")
-    for name, sel in (("normal", lambda r: r["gpu_dur"] <= 150e3), ("burst", lambda r: r["gpu_dur"] > 150e3)):
-        rs = [(r, d) for r, d in zip(locked, d_all) if sel(r)]
-        if rs:
-            ok = sum(1 for _, d in rs if abs(d) <= SNAP_TOL_NS)
-            say(f"  {name:6s} frames: {ok}/{len(rs)} = {100.0 * ok / len(rs):.2f}% snapped")
-    late = [d for d in d_all if d > SNAP_TOL_NS]
-    early = [d for d in d_all if d < -SNAP_TOL_NS]
-    say(f"late flips {len(late)}, early flips {len(early)}")
-    if mode:
-        rows_hit = [(d % P) / mode.line_time_ns for d in d_all if abs(d) > SNAP_TOL_NS]
-        rows_hit = [x for x in rows_hit if x < mode.vactive]
-        for top in (25, 50, 100):
-            say(f"  tears in the top {top} rows: {sum(1 for x in rows_hit if x < top)}, "
-                f"bottom {top} rows: {sum(1 for x in rows_hit if x >= mode.vactive - top)}")
-        bins = [0] * 16
-        for x in rows_hit:
-            bins[min(int(x * 16 / mode.vactive), 15)] += 1
-        say("tear row histogram of non-snapped flips (16 bands of %d rows):" % (mode.vactive // 16))
-        for i, c in enumerate(bins):
-            lo = i * mode.vactive // 16
-            bar = "#" * int(60 * c / max(1, max(bins)))
-            say(f"  rows {lo:4d}-{lo + mode.vactive // 16 - 1:4d} {c:7d} {bar}")
-    say()
-
-
 def analyze(run_dir, skip_s, bin_s=1.0, quiet=False, hidden_rows=0, scanout_ns=None, nvsmi=None):
     out = []
 
@@ -596,9 +462,6 @@ def analyze(run_dir, skip_s, bin_s=1.0, quiet=False, hidden_rows=0, scanout_ns=N
             "pt_fpo": f.get("pt_first_pixel_out", (0, 0))[0],
             "pt_qend": f.get("pt_queue_end", (0, 0))[0],
             "pt_target": f.get("pt_target", (0, 0))[0],
-            "hold_target": f.get("lock_hold", (0, 0))[0],
-            "hold_h": f.get("lock_hold", (0, 0))[1],
-            "lock": f.get("lock_result", (0, None))[1],
         })
 
     if len(rows) < 10:
@@ -754,9 +617,6 @@ def analyze(run_dir, skip_s, bin_s=1.0, quiet=False, hidden_rows=0, scanout_ns=N
                                   hidden_rows)
     if nvsmi:
         gpu_clock_report(say, nvsmi, meta, rows, late)
-
-    if any(r["lock"] is not None for r in rows):
-        lock_report(say, frames, rows, grid, mode, fpo_all[0], run_dir)
 
     # --- 3. tear row, drift, vblank hits ---
     for proxy in ("ph_earliest", "ph_wait_end"):

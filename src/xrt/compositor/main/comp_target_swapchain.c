@@ -1384,10 +1384,9 @@ comp_target_swapchain_create_images(struct comp_target *ct,
 			COMP_INFO(ct->c, "Vblank lock: flips land %" PRId64 " us after blanking starts",
 			          ct->c->settings.flip_offset_ns / 1000);
 		} else {
-			COMP_WARN(ct->c,
-			          "XRT_COMPOSITOR_VBLANK_LOCK needs VK_EXT_present_timing with absolute present times "
-			          "and the vblank event thread (present timing %d, absolute %d, vblank thread %d), "
-			          "not enabled",
+			COMP_INFO(ct->c,
+			          "Vblank lock not used: needs VK_EXT_present_timing with absolute present times and "
+			          "the vblank event thread (present timing %d, absolute %d, vblank thread %d)",
 			          cts->present_timing.enabled, cts->present_timing.absolute_supported,
 			          cts->vblank.thread_running);
 		}

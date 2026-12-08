@@ -760,7 +760,7 @@ compositor_init_vulkan(struct comp_compositor *c)
 	    c->target_factory->optional_device_extension_count); //
 
 #ifdef VK_EXT_present_timing
-	// Opt-in, so that without it the device is created exactly as before.
+	// Only when used, so that with the vblank lock off the device is created exactly as before.
 	if (debug_get_bool_option_present_timing() || c->settings.vblank_lock) {
 		u_extension_list_builder_append(optional_device_ext_builder, VK_EXT_PRESENT_TIMING_EXTENSION_NAME);
 	}
