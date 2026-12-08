@@ -116,6 +116,7 @@ struct gfx_mesh_data
 DEBUG_GET_ONCE_BOOL_OPTION(tear_test, "XRT_COMPOSITOR_TEAR_TEST", false)
 DEBUG_GET_ONCE_BOOL_OPTION(tear_test_flash, "XRT_COMPOSITOR_TEAR_TEST_FLASH", true)
 DEBUG_GET_ONCE_NUM_OPTION(tear_test_step, "XRT_COMPOSITOR_TEAR_TEST_STEP", 48)
+DEBUG_GET_ONCE_BOOL_OPTION(tear_test_color_flip, "XRT_COMPOSITOR_TEAR_TEST_COLOR_FLIP", false)
 
 static const VkClearColorValue background_color_idle = {
     .float32 = {0.0f, 0.0f, 0.0f, 1.0f},
@@ -516,6 +517,12 @@ crg_clear_output(struct render_gfx *render, const struct comp_render_dispatch_da
  * `XRT_COMPOSITOR_TEAR_TEST_STEP` pixels each frame. A tear shows up as a
  * break in the bars and an edge in the background at the row where the flip
  * landed.
+ *
+ * `XRT_COMPOSITOR_TEAR_TEST_COLOR_FLIP` instead clears the whole screen to
+ * red and cyan on alternate frames, which averages to grey. A tear that stays
+ * on one row is invisible; rows the tear line jumps over between two refreshes
+ * show the same frame twice and flash a solid color, and a repeated or dropped
+ * frame flashes the whole screen.
  */
 static void
 crg_tear_test_output(struct render_gfx *render, const struct comp_render_dispatch_data *d)
@@ -524,9 +531,20 @@ crg_tear_test_output(struct render_gfx *render, const struct comp_render_dispatc
 	    {.float32 = {0.10f, 0.10f, 0.10f, 1.0f}},
 	    {.float32 = {0.35f, 0.35f, 0.35f, 1.0f}},
 	};
+	static const VkClearColorValue flip_colors[2] = {
+	    {.float32 = {1.0f, 0.0f, 0.0f, 1.0f}},
+	    {.float32 = {0.0f, 1.0f, 1.0f, 1.0f}},
+	};
 
 	// Only called from the compositor thread.
 	static uint32_t frame = 0;
+
+	if (debug_get_bool_option_tear_test_color_flip()) {
+		render_gfx_begin_target(render, d->target.gfx.rtr, &flip_colors[frame & 1]);
+		render_gfx_end_target(render);
+		frame++;
+		return;
+	}
 
 	struct vk_bundle *vk = render->r->vk;
 	VkRect2D area = d->target.gfx.rtr->render_area;
