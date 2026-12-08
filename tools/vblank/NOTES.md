@@ -71,6 +71,13 @@
   `XRT_COMPOSITOR_DESIRED_MODE=2`, `XRT_COMPOSITOR_COMPUTE=1`, plus app-pacing and GUI vars.
   Envision also adds `LH_DRIVER=steamvr`, `STEAMVR_LH_ENABLE=1`, and global
   `LH_DISCOVER_WAIT_MS=15000`.
+- **Since cleaned up by the user** (checked 2026-12-08 05:30): `cc760a89` now builds this
+  branch from `~/Development/monado` and sets only `XRT_COMPOSITOR_PRINT_MODES=1`,
+  `XRT_COMPOSITOR_USE_PRESENT_WAIT=1`, `LH_REFRESH_RATE=120`, `U_PACING_LIVE_STATS=1`,
+  `XRT_COMPOSITOR_COMPUTE=1`, `XRT_JSON_LOG=1`, `XRT_COMPOSITOR_FORCE_NVIDIA=1`,
+  `XRT_COMPOSITOR_SCALE_PERCENTAGE=140`, `XRT_CURATED_GUI=1`,
+  `U_PACING_APP_USE_MIN_FRAME_PERIOD=0`, `XRT_DEBUG_GUI=1` (+ `LD_LIBRARY_PATH`). The
+  audit below is about the old env, still present in unused profiles such as `a2fb48d7`.
 - Branch `vblank-phase-lock` created at **`upstream/main` = `07c0fe1c9091`** (2026-12-07), at the
   user's request for the latest base. It is 2 commits past `cdfc873`, both in
   `t/constellation`, so no compositor or IPC difference.
@@ -452,9 +459,10 @@ it was never committed.
   - Vblank lock unaffected: 6811/6823 flips in blanking (99.82%), 1 late (a 23 ms stall).
     The other 11 are 1–4 µs *early* (in the last rows), like the 3 in `-051059`, and probably
     inside real blanking (hardware blanking starts ~16 µs before the CPU-seen event).
-- `-052216`, same, plus the active Envision profile's options
-  `U_PACING_APP_IMMEDIATE_WAIT_FRAME_RETURN=1`, `U_PACING_APP_MIN_TIME_MS=10`,
-  `U_PACING_APP_USE_MIN_FRAME_PERIOD=1`, and `XRT_APP_FRAME_LAG_LOG_AS_LEVEL=warn`:
+- `-052216`, same, plus the old "FBT Lighthouse Driver" profile's (`a2fb48d7`, not the
+  selected one) options `U_PACING_APP_IMMEDIATE_WAIT_FRAME_RETURN=1`,
+  `U_PACING_APP_MIN_TIME_MS=10`, `U_PACING_APP_USE_MIN_FRAME_PERIOD=1`, and
+  `XRT_APP_FRAME_LAG_LOG_AS_LEVEL=warn`, as a stress test:
   - 60.01 fps, 3283/3283 on cadence, 0 frames delivered late;
   - the multi compositor showed 4 frames off their predicted refresh, all in the first frames
     of the session, none after;
