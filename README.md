@@ -1,12 +1,12 @@
 This is a fork of Monado, to fix the long-standing issue of **IT'S STILL IMPOSSIBLE TO USE THE VALVE INDEX PROPERLY ON LINUX WITH AN NVIDIA GPU WITH ANY VR RUNTIME IN 2026!!!**
 
-Do I seem upset?
-Maybe it's because I am.
-I shouldn't have to do this.
-It should actually work properly with the official SteamVR Runtime.
-But it doesn't.
-So Here I Am.
-Wasting my time fixing an issue that shouldn't exist.
+Do I seem upset?  
+Maybe it's because I am.  
+I shouldn't have to do this.  
+It should actually work properly with the official SteamVR Runtime.  
+But it doesn't.  
+So Here I Am.  
+Wasting my time fixing an issue that shouldn't exist.  
 
 [https://www.youtube.com/watch?v=_36yNWw_07g](https://www.youtube.com/watch?v=_36yNWw_07g)
 
@@ -37,10 +37,10 @@ Wasting my time fixing an issue that shouldn't exist.
 * LH_EDID_RECOVER, this is the fix for when Nvidia's driver sets the Valve Index to the default edid with 640x480. On (1) by default, set to 0 if you like being unable to use your headset without unplugging the power cable hundreds of times.
 * XRT_COMPOSITOR_FLIP_OFFSET_US, this is the presentation offset in microseconds to ensure we have the best chance of hiding the present swap in the vblank window. Defaults to 10.
 
-**Will You Submit A Pull Request?**
+**Will You Submit A Pull Request?**  
 No. If the Monado maintainers want it, they can come take it.
 
-**End**
+**End**  
 I've left all of the documents and tools Claude made in the Repo. As Monado is open source, what was used to generate these changes are also open source.
 
 **Additional Findings**
