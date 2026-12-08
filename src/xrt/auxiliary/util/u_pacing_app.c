@@ -32,6 +32,7 @@ DEBUG_GET_ONCE_BOOL_OPTION(immediate_wait_frame_return_below_refresh,
 DEBUG_GET_ONCE_BOOL_OPTION(align_predicted_display_time_to_app_period,
                            "U_PACING_APP_ALIGN_PREDICTED_DISPLAY_TIME_TO_APP_PERIOD",
                            false)
+DEBUG_GET_ONCE_NUM_OPTION(refresh_divisor, "U_PACING_APP_REFRESH_DIVISOR", 1)
 
 #define UPA_LOG_T(...) U_LOG_IFL_T(debug_get_log_option_log_level(), __VA_ARGS__)
 #define UPA_LOG_D(...) U_LOG_IFL_D(debug_get_log_option_log_level(), __VA_ARGS__)
@@ -150,6 +151,14 @@ struct pacing_app
 	 * a margin time so this is called minimum to future proof.
 	 */
 	struct u_var_draggable_f32 min_margin_ms;
+
+	/*!
+	 * Fixed frame rate limit: the app runs at the display refresh rate
+	 * divided by this, its frames spaced that many display periods apart
+	 * while the compositor keeps running at the full rate. One or less is
+	 * off, the app period is then picked from the app's frame times alone.
+	 */
+	int32_t refresh_divisor;
 
 	struct
 	{
@@ -294,6 +303,11 @@ calc_app_period(const struct pacing_app *pa, int64_t display_period_ns)
 	// Calculate the using both values separately.
 	int64_t app_period_ns = display_period_ns;
 
+	// The refresh divisor sets the shortest app period.
+	if (pa->refresh_divisor > 1) {
+		app_period_ns *= pa->refresh_divisor;
+	}
+
 	/*
 	 * We can either limit the application to a calculated frame rate that
 	 * depends on it's total frame time. Or we try to use the minimal frame
@@ -345,6 +359,51 @@ predict_display_time(const struct pacing_app *pa, int64_t now_ns, int64_t displa
 	// Have to have enough time to perform app work.
 	while ((val - app_and_compositor_time_ns) <= now_ns) {
 		val += period_ns;
+	}
+
+	return val;
+}
+
+/*!
+ * Display time prediction with a refresh divisor: each frame is one app
+ * period after the last one, on the display's refresh grid. Comparing
+ * against the last returned time with a margin, as @ref
+ * predict_display_time does, steps one display period too few or too many
+ * when the app period is several display periods, so the cadence would
+ * wander. A frame without enough time for the app skips a whole app period,
+ * so the cadence holds when the app is late.
+ */
+static int64_t
+predict_display_time_divided(const struct pacing_app *pa,
+                             int64_t now_ns,
+                             int64_t display_period_ns,
+                             int64_t app_period_ns)
+{
+	// Total app and compositor time to produce a frame
+	int64_t app_and_compositor_time_ns = total_app_and_compositor_time_ns(pa);
+
+	// The next display time, on the refresh grid.
+	int64_t sample_ns = last_sample_displayed(pa);
+	int64_t last_ns = last_return_predicted_display(pa);
+
+	int64_t val = sample_ns;
+	if (last_ns > 0) {
+		val = last_ns + app_period_ns;
+
+		// After a stall, catch up in whole app periods.
+		if (val < sample_ns) {
+			int64_t behind_ns = sample_ns - val;
+			val += ((behind_ns + app_period_ns - 1) / app_period_ns) * app_period_ns;
+		}
+
+		// Follow the refresh grid, the last sample is on it.
+		int64_t periods = (val - sample_ns + display_period_ns / 2) / display_period_ns;
+		val = sample_ns + periods * display_period_ns;
+	}
+
+	// Have to have enough time to perform app work.
+	while ((val - app_and_compositor_time_ns) <= now_ns) {
+		val += app_period_ns;
 	}
 
 	return val;
@@ -495,8 +554,14 @@ pa_predict(struct u_pacing_app *upa,
 	}
 
 	int64_t app_period_ns = calc_app_period(pa, display_period_ns);
+	bool divided = pa->refresh_divisor > 1;
 
-	int64_t predict_ns = predict_display_time(pa, now_ns, display_period_ns, app_period_ns);
+	int64_t predict_ns;
+	if (divided) {
+		predict_ns = predict_display_time_divided(pa, now_ns, display_period_ns, app_period_ns);
+	} else {
+		predict_ns = predict_display_time(pa, now_ns, display_period_ns, app_period_ns);
+	}
 	// How long we think the frame should take.
 	int64_t frame_time_ns = total_app_time_ns(pa);
 	// When should the client wake up.
@@ -506,9 +571,10 @@ pa_predict(struct u_pacing_app *upa,
 	 * We can either wake the app to render as fast as possible or at the
 	 * predicted time period minus some app and compositor time.
 	 * The former uses substantially more power but is sometimes useful in debugging
-	 *.or as a workaround.
+	 *.or as a workaround. The refresh divisor limits the frame rate through
+	 * the wake up time, so it never returns immediately.
 	 */
-	if (should_return_immediately(frame_time_ns, display_period_ns)) {
+	if (!divided && should_return_immediately(frame_time_ns, display_period_ns)) {
 		wake_up_time_ns = now_ns;
 	} else {
 		wake_up_time_ns = predict_ns - total_app_and_compositor_time_ns(pa);
@@ -516,6 +582,11 @@ pa_predict(struct u_pacing_app *upa,
 
 	// When the client's GPU work should have completed.
 	int64_t gpu_done_time_ns = wake_up_time_ns + total_app_time_ns(pa);
+
+	UPA_LOG_D("Predicted frame %" PRIi64 ": display %" PRIi64 " (%" PRIi64 " ns after the last), wake up %" PRIi64
+	          ", now %" PRIi64 ", app period %" PRIi64 ", display period %" PRIi64,
+	          frame_id, predict_ns, predict_ns - pa->last_returned_ns, wake_up_time_ns, now_ns, app_period_ns,
+	          display_period_ns);
 
 	pa->last_returned_ns = predict_ns;
 
@@ -759,6 +830,7 @@ pa_create(int64_t session_id, struct u_pacing_app **out_upa)
 	pa->session_id = session_id;
 	pa->app.cpu_time_ns = U_TIME_1MS_IN_NS * 2;
 	pa->app.draw_time_ns = U_TIME_1MS_IN_NS * 2;
+	pa->refresh_divisor = (int32_t)debug_get_num_option_refresh_divisor();
 
 	pa->min_margin_ms = (struct u_var_draggable_f32){
 	    .val = debug_get_float_option_min_margin_ms(),
@@ -783,6 +855,7 @@ pa_create(int64_t session_id, struct u_pacing_app **out_upa)
 	u_var_add_root(pa, "App timing info", true);
 	u_var_add_draggable_f32(pa, &pa->min_margin_ms, "Minimum margin(ms)");
 	u_var_add_draggable_f32(pa, &pa->min_app_time_ms, "Minimum app time(ms)");
+	u_var_add_i32(pa, &pa->refresh_divisor, "Refresh divisor");
 	u_var_add_ro_i64_ns(pa, &pa->app.cpu_time_ns, "CPU time");
 	u_var_add_ro_i64_ns(pa, &pa->app.draw_time_ns, "Draw time");
 	u_var_add_ro_i64_ns(pa, &pa->app.gpu_time_ns, "GPU time");
