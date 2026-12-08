@@ -15,10 +15,14 @@
 
 #include <string.h>
 
+#include "util/u_debug.h"
 #include "util/u_handles.h"
 #include "util/u_trace_marker.h"
 
 #include "util/comp_vulkan.h"
+
+// Debug: request the realtime global priority for the compositor queue (off falls back to the driver default).
+DEBUG_GET_ONCE_BOOL_OPTION(realtime_queue, "XRT_COMPOSITOR_REALTIME_QUEUE", true)
 
 
 /*
@@ -349,7 +353,7 @@ create_device(struct vk_bundle *vk, const struct comp_vulkan_arguments *vk_args)
 	    vk,                                  //
 	    gpu_index,                           //
 	    only_compute_queue,                  // compute_only
-	    true,                                // realtime_priority
+	    debug_get_bool_option_realtime_queue(), // realtime_priority
 	    vk_args->required_device_extensions, //
 	    vk_args->optional_device_extensions, //
 	    &device_features);                   // optional_device_features

@@ -239,6 +239,8 @@ def analyze(run_dir, skip_s, bin_s=1.0, quiet=False, hidden_rows=0):
             "woke": f.get("mark_wake_up", (0, 0))[0],
             "pacer_vblank": f.get("pacer_vblank", (0, 0))[0],
             "counter": f.get("present_counter", (0, None))[1],
+            "begin": f.get("mark_begin", (0, 0))[0],
+            "submit_begin": f.get("mark_submit_begin", (0, 0))[0],
             "submit_end": f.get("mark_submit_end", (pb, 0))[0],
             "gpu_dur": ge - f["gpu_start"][0] if "gpu_start" in f else 0,
         })
@@ -295,6 +297,27 @@ def analyze(run_dir, skip_s, bin_s=1.0, quiet=False, hidden_rows=0):
             f"{med_ph(rs, 'present_end'):8.1f}  {med_ph(rs, 'wait_end'):8.1f}  {med_ph(rs, 'earliest'):8.1f}  "
             f"{pct([r['gpu_dur'] for r in rs], 50) / 1e3:7.1f}  "
             f"{pct([signed(r['ph_desired']) for r in rs], 50) / 1e3:7.1f}")
+    say()
+
+    # Where the time between wake-up and flip goes (comp_renderer_draw order).
+    # begin -> submit covers vkAcquireNextImageKHR, command recording and the
+    # previous frame's fence wait.
+    say("-- Frame stages: normal frames vs. bursts (GPU time > 150 us) --")
+    stages = [
+        ("woke -> begin", "woke", "begin"),
+        ("begin -> submit", "begin", "submit_begin"),
+        ("vkQueueSubmit", "submit_begin", "submit_end"),
+        ("submit -> present", "submit_end", "present_begin"),
+        ("vkQueuePresentKHR", "present_begin", "present_end"),
+    ]
+    for name, rs in (("normal", [r for r in rows if r["gpu_dur"] <= 150e3]),
+                     ("burst", [r for r in rows if r["gpu_dur"] > 150e3])):
+        say(f"{name}: {len(rs)} frames")
+        if not rs:
+            continue
+        for label, a, b in stages:
+            say(f"  {label:18s} {fmt_dist([r[b] - r[a] for r in rs if r[a] and r[b]])}")
+        say(f"  {'GPU time':18s} {fmt_dist([r['gpu_dur'] for r in rs])}")
     say()
 
     if missed:
