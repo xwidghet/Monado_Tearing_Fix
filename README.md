@@ -20,6 +20,7 @@ Wasting my time fixing an issue that shouldn't exist.
 * Set Envision XR Service Repo to 'https://github.com/xwidghet/Monado_Tearing_Fix.git', and XR Service Branch to 'main'.
 * To change the refresh rate of your Valve Index, set LH_REFRESH_RATE=X under Environment Variables in Envision to a valid refresh rate, ex. LH_REFRESH_RATE=120.
 * To use the frame limit feature, set U_PACING_APP_REFRESH_DIVISOR=X under Environment Variables in Envision, ex. U_PACING_APP_REFRESH_DIVISOR=2 @ 120hz = 60FPS frame limit. This is useful for games like VRChat where you may rapidly oscilate between 60-120 FPS, which makes it feel very stuttery. Locking to a lower frame limit then keeps it feeling smooth until an instance is so heavy it drops below 60 FPS.
+* Additionally, you should have the following Environment Variables set in the Envision profile: XRT_COMPOSITOR_FORCE_NVIDIA=1, XRT_COMPOSITOR_USE_PRESENT_WAIT=1, and U_PACING_APP_USE_MIN_FRAME_PERIOD=0. If you have a lot of trackers, you may also want LH_DISCOVER_WAIT_MS=15000.
 
 **Caveats**
 * Nvidia's driver is super aggressive with Memory Clocks for power saving, and the frame it decides to change it can cause a delay in presenting a frame resulting in a tear. Fix this by locking it while you use VR. Ex. For my EVGA 3090 FTW, that's sudo nvidia-smi --lock-memory-clocks=9751,9751.
@@ -28,13 +29,23 @@ Wasting my time fixing an issue that shouldn't exist.
 **Verification**
 * This was verified with a super aggressive test that alternates the screen between two colors to make the tear line obvious via persistence of vision. The first scanline of each frame was then intentionally put in the center of the display to make it easy to determine how stable the tear line is.
 * The previous test was also verified with hello_xr.
-* This was verified at 90hz, 120hz, and 144hz on the Valve Index with an Nvidia RTX 3090.
+* This was verified at 90hz, 120hz, and 144hz on the Valve Index with an Nvidia RTX 3090 on Arch Linux with Wayland.
+* This was also verified in VRChat with WayVR overlay, in a mixture of GPU limited situations from 15-120 FPS.
+
+**New Environment Variables**
+* XRT_COMPOSITOR_VBLANK_LOCK, this is the tearing fix. Defaults to on (1), but if you want to turn that off for some reason despite specifically using this repo...set it to 0.
+* LH_EDID_RECOVER, this is the fix for when Nvidia's driver sets the Valve Index to the default edid with 640x480. On (1) by default, set to 0 if you like being unable to use your headset without unplugging the power cable hundreds of times.
+* XRT_COMPOSITOR_FLIP_OFFSET_US, this is the presentation offset in microseconds to ensure we have the best chance of hiding the present swap in the vblank window. Defaults to 10.
 
 **Will You Submit A Pull Request?**
 No. If the Monado maintainers want it, they can come take it.
 
 **End**
 I've left all of the documents and tools Claude made in the Repo. As Monado is open source, what was used to generate these changes are also open source.
+
+**Additional Findings**
+* If you're still using the original `Mr-Zero88-FBT/xrizer` fork on branch `experimental2`, it hard-codes `Prop_DisplayFrequency_Float = 90.0` and `GetFrameTiming`'s `m_flClientFrameIntervalMs = 11.1`. This means when using that fork with any refresh rate other than 90hz, the game will constantly visually stutter despite running at the 'correct' frame rate.
+* After completing this I've noticed WayVR stutters occasionally now that the main Monado view is stutter and tear-free...so guess that's another target to fix at some later date.
 
 # Monado - XR Runtime (XRT)
 
