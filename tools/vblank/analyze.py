@@ -239,6 +239,7 @@ def analyze(run_dir, skip_s, bin_s=1.0, quiet=False, hidden_rows=0):
             "woke": f.get("mark_wake_up", (0, 0))[0],
             "pacer_vblank": f.get("pacer_vblank", (0, 0))[0],
             "counter": f.get("present_counter", (0, None))[1],
+            "counter_t": f.get("present_counter", (0, None))[0],
             "begin": f.get("mark_begin", (0, 0))[0],
             "submit_begin": f.get("mark_submit_begin", (0, 0))[0],
             "submit_end": f.get("mark_submit_end", (pb, 0))[0],
@@ -342,7 +343,53 @@ def analyze(run_dir, skip_s, bin_s=1.0, quiet=False, hidden_rows=0):
             if (cb - ca) != round(grid.index(tb)) - round(grid.index(ta)):
                 mism += 1
         say(f"swapchain vblank counter: delta disagrees with FPO grid on {mism}/{len(cnt) - 1} frame pairs")
+
+        # Phase at which the counter increments: the boundary that makes
+        # counter - grid index constant for the most reads. Only resolvable
+        # where the read phases straddle it.
+        cnt_t = [(r["counter_t"], r["counter"]) for r in rows if r["counter"] and r["counter_t"]]
+        agree_by_phase = []
+        for phi in range(0, int(P), 50000):
+            offs = defaultdict(int)
+            for t, c in cnt_t:
+                offs[c - math.floor((t - grid.t0 - phi) / P)] += 1
+            agree_by_phase.append((phi, max(offs.values())))
+        best = max(a for _, a in agree_by_phase)
+        good = [phi for phi, a in agree_by_phase if a == best]
+        read_ph = [grid.phase(t) for t, _ in cnt_t]
+        say(f"counter read phase {fmt_dist(read_ph)}")
+        say(f"counter increment phase consistent with {best}/{len(cnt_t)} reads for phase "
+            f"{min(good) / 1e3:.0f}..{max(good) / 1e3:.0f} us ({len(good)} of {len(agree_by_phase)} 50 us steps)")
         say()
+
+    # vkWaitForPresentKHR returns once presentation of the image has begun. A
+    # flip during active scanout shows at once; a flip in the blanking interval
+    # only at the next scanout start. A phase range where the wait return snaps
+    # to one phase marks the real blanking interval.
+    say("-- Present-wait return vs present phase (250 us bins of phase(present_begin), medians in us) --")
+    say("   phase(pres_beg)  frames  wait-pres_beg  wait-pres_end  phase(wait)")
+    pb_bins = defaultdict(list)
+    for r in rows:
+        pb_bins[int(grid.phase(r["present_begin"]) // 250000)].append(r)
+    for b in sorted(pb_bins):
+        rs = pb_bins[b]
+        if len(rs) < 5:
+            continue
+        say(f"  {b * 250:5d}-{b * 250 + 250:5d}  {len(rs):6d}  "
+            f"{pct([r['wait_end'] - r['present_begin'] for r in rs], 50) / 1e3:13.1f}  "
+            f"{pct([r['wait_end'] - r['present_end'] for r in rs], 50) / 1e3:13.1f}  "
+            f"{pct([grid.phase(r['wait_end']) for r in rs], 50) / 1e3:11.1f}")
+    # Wait returns that landed early in the next period: flips held back to
+    # the scanout start pile up at one phase.
+    early = [grid.phase(r["wait_end"]) for r in rows if grid.phase(r["wait_end"]) < 3000000]
+    if early:
+        say(f"wait returns in phase 0..3000 us: {len(early)}, 50 us histogram:")
+        hist = defaultdict(int)
+        for p in early:
+            hist[int(p // 50000)] += 1
+        for b in sorted(hist):
+            say(f"  {b * 50:5d}-{b * 50 + 50:5d} {hist[b]:5d} {'#' * min(60, hist[b])}")
+    say()
 
     # --- 3. tear row, drift, vblank hits ---
     for proxy in ("ph_earliest", "ph_wait_end"):
