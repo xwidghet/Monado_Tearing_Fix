@@ -366,3 +366,30 @@ the build, the sources are left untracked.
   memory clock up. The extra slack of offset 150 doesn't help: stalls are longer than blanking.
 - Options (driver settings, user's call): PowerMizer "Prefer Maximum Performance" while in VR,
   or test with a heavier client.
+
+### PowerMizer "Prefer Maximum Performance" (2026-12-08 04:39-04:47), offset 150
+
+| run | condition | frames | in blanking | late | late pattern |
+|---|---|---|---|---|---|
+| `-043915` | set in GUI, not applied (query: 0) | 12149 | 99.523% | 61 | on P3 -> P5 / 810 MHz switches |
+| `-044234` | GUI open, P0 / 9751 MHz all run | 12119 | 99.488% | 78 | **every ~1.00 s**, GPU 51 us, submit stalls up to 30 ms |
+| `-044550` | GUI closed | 12141 | 99.440% | 72 | on memory clock switches again |
+
+- With the GUI open the clocks stayed pinned (2036/2036 samples P0 / 9751 MHz, no bursts,
+  drift -0.008 us/s), but a new 1 Hz driver stall appeared, also visible as missed display
+  events 1 s apart. The nvidia-settings window refreshing GPU status is the likely source
+  (only new 1 Hz thing; unproven).
+- Closing the GUI dropped the GPU back to P5 idle and the switches returned: the setting
+  behaved as if held only while the GUI was connected; `nvidia-settings -q` from another
+  client read 0 the whole time.
+### Memory clock locked (`sudo nvidia-smi --lock-memory-clocks=9751,9751`, user), `-045258`
+- 2032/2032 samples P0 / 9751 MHz, no bursts (GPU 84 us p50), submit p99 404 us, present
+  p99 1198 us.
+- **12228 / 12229 flips in blanking = 99.992%**, drift -0.025 us/s, position in blanking
+  p1/p50/p99 139 / 150 / 174 us. Meets the >= 99.9% criterion.
+- 2 late: one 333 us late (still in blanking); one 30 ms submit stall at 101.93 s, the last
+  ~0.1 s of the run with a missed display event at 101.89 s, most likely client shutdown;
+  it tore at row ~1050.
+- So the remaining tears were entirely GPU memory clock switching. Undo the lock with
+  `sudo nvidia-smi --reset-memory-clocks` (also reset by reboot).
+- Next: headset confirmation (normal content, head motion), then 90 / 144 Hz.
