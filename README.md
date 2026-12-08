@@ -1,3 +1,41 @@
+This is a fork of Monado, to fix the long-standing issue of **IT'S STILL IMPOSSIBLE TO USE THE VALVE INDEX PROPERLY ON LINUX WITH AN NVIDIA GPU WITH ANY VR RUNTIME IN 2026!!!**
+
+Do I seem upset?
+Maybe it's because I am.
+I shouldn't have to do this.
+It should actually work properly with the official SteamVR Runtime.
+But it doesn't.
+So Here I Am.
+Wasting my time fixing an issue that shouldn't exist.
+
+[https://www.youtube.com/watch?v=_36yNWw_07g](https://www.youtube.com/watch?v=_36yNWw_07g)
+
+**What major issues does this fix?**
+* When exiting direct mode VR, or simply booting your computer, Nvidia's driver will shit itself sometimes and set the Valve Index's display port to a generic 640x480 display EDID. Monado then fails to find it. :) This fork forcibly fixes the issue when this happens, like the official SteamVR runtime does.
+* When a VRR display is plugged in, and you have VRR capability enabled in the kernel like a sane person, you get tearing in the headset at all times because Nvidia's driver advertises the Valve Index as VRR capable once it begins presenting frames (???). So I added scanline racing to fix tearing properly, which is a concept that was publicly posted by Blurbusters in 2018!!! As a bonus, this also decreases latency since we actually present at the correct time instead of it being some random time.
+* When you want to change your headset's refresh rate, you have to look through the logs to find out what XRT_COMPOSITOR_DESIRED_MODE you want, then set it and test if you got it correct. I added LH_REFRESH_RATE=X, so I can actually adjust it like a sane person.
+* When you want to make VRChat run at a lower maximum frame rate for stable frames without stutter or high latency, you can't. So I added U_PACING_APP_REFRESH_DIVISOR, which allows you to limit the frame rate to a division of your refresh rate with 'low' latency.
+
+**How To Use**
+* Set Envision XR Service Repo to the git url of this repo.
+* To change the refresh rate of your Valve Index, set LH_REFRESH_RATE=X under Environment Variables in Envision to a valid refresh rate, ex. LH_REFRESH_RATE=120.
+* To use the frame limit feature, set U_PACING_APP_REFRESH_DIVISOR=X under Environment Variables in Envision, ex. U_PACING_APP_REFRESH_DIVISOR=2 @ 120hz = 60FPS frame limit. This is useful for games like VRChat where you may rapidly oscilate between 60-120 FPS, which makes it feel very stuttery. Locking to a lower frame limit then keeps it feeling smooth until an instance is so heavy it drops below 60 FPS.
+
+**Caveats**
+* Nvidia's driver is super aggressive with Memory Clocks for power saving, and the frame it decides to change it can cause a delay in presenting a frame resulting in a tear. Fix this by locking it while you use VR. Ex. For my EVGA 3090 FTW, that's sudo nvidia-smi --lock-memory-clocks=9751,9751.
+* If someone in VRChat decides you show you their sick shader that takes 100ms+ to render, you may still get a tear because you can't present accurately while the GPU is stuck executing a single draw that takes too long, just like on Windows with the official SteamVR runtime.
+
+**Verification**
+* This was verified with a super aggressive test that alternates the screen between two colors to make the tear line obvious via persistence of vision. The first scanline of each frame was then intentionally put in the center of the display to make it easy to determine how stable the tear line is.
+* The previous test was also verified with hello_xr.
+* This was verified at 90hz, 120hz, and 144hz on the Valve Index with an Nvidia RTX 3090.
+
+**Will You Submit A Pull Request?**
+No. If the Monado maintainers want it, they can come take it.
+
+**Did you use AI for this?**
+If you were a competent programmer suitible for working on code the runs on Linux and using git, maybe you would be able to tell by reading the code.
+
 # Monado - XR Runtime (XRT)
 
 <!--
