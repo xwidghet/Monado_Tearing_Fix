@@ -393,3 +393,12 @@ the build, the sources are left untracked.
 - So the remaining tears were entirely GPU memory clock switching. Undo the lock with
   `sudo nvidia-smi --reset-memory-clocks` (also reset by reboot).
 - Next: headset confirmation (normal content, head motion), then 90 / 144 Hz.
+
+### Headset confirmation (2026-12-08 04:56-05:00, hello_xr, memory clock locked)
+- `-045611`, lock on, default offset 150 us: 8621 / 8622 flips in blanking (99.988%).
+  **User: no tear.**
+- `-045830`, `XRT_COMPOSITOR_FLIP_OFFSET_US=4600`: model (event = blanking start, row 0 at
+  +1428 us, 4.3149 us/row) predicts row ~735; the log puts all 8623 flips in rows 700-799,
+  0 late, drift +0.01 rows/s. **User: tear at the center, almost zero jitter.** (Had the
+  event been the scanout start, it would have been at row ~1065.)
+- The blanking location and the default offset are confirmed. No per-user calibration needed.
