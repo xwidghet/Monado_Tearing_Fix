@@ -128,5 +128,17 @@ literal quote characters.
   stdin is a FIFO (hello_xr quits on EOF), and stale socket files are left to the service
   (it removes them itself under its pidfile lock).
 
-### Open
-- Each relink drops CAP_SYS_NICE; `setcap` needs sudo after every build.
+### Environment fixes
+- The user's global `~/.gitconfig` has `core.autocrlf=true`, which checked this clone out with
+  CRLF. Set repo-local `core.autocrlf=input` and re-checked out every tracked file as LF.
+  Content was verified identical, so a full rebuild is needed (mtimes changed).
+
+- CAP_SYS_NICE without per-build sudo: Monado needs it for SCHED_FIFO threads **and** for
+  `VK_QUEUE_GLOBAL_PRIORITY_REALTIME_EXT` (baseline got REALTIME; `vk_bundle_init.c:890`), so
+  an rtprio limit alone would change GPU scheduling. Relinking drops file caps. Fix:
+  `tools/vblank/bin/setpriv-sysnice` (a private copy of util-linux `setpriv`, git-excluded)
+  gets `cap_sys_nice=p` once, and `run.sh` launches the service through it with
+  `--inh-caps +sys_nice --ambient-caps +sys_nice`. Ambient caps survive exec of the uncapped,
+  freshly built binary. `run.sh` verifies `CapEff` bit 23 on the running service and refuses
+  to collect otherwise. This deviates from CLAUDE.md's per-build `setcap` step (user asked for
+  a better solution); the file-caps path is kept as a fallback.

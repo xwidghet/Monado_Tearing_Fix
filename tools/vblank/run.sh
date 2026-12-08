@@ -47,11 +47,25 @@ if socket_is_listening; then
 	die "something is listening on ${SOCKET} (systemd socket unit?); stop it first"
 fi
 
-# 2. Binary present and has CAP_SYS_NICE (realtime compositor thread).
+# 2. Binary present, and a way to give it CAP_SYS_NICE (SCHED_FIFO threads and
+#    a REALTIME GPU queue; timing data without it is invalid).
+#    Preferred: a stable copy of setpriv with cap_sys_nice in its permitted set
+#    hands the capability to the service as an *ambient* capability. Rebuilds
+#    relink monado-service and drop its file caps, but never touch this
+#    launcher, so no sudo is needed per build. One-time setup:
+#      sudo setcap cap_sys_nice=p tools/vblank/bin/setpriv-sysnice
+#    Fallback: file caps on monado-service itself (re-apply after every build).
 [ -x "${SERVICE}" ] || die "service not built: ${SERVICE}"
 [ -f "${RUNTIME_JSON}" ] || die "runtime manifest missing: ${RUNTIME_JSON}"
-if ! getcap "${SERVICE}" | grep -q 'cap_sys_nice=eip'; then
-	die "missing CAP_SYS_NICE, run: sudo setcap CAP_SYS_NICE=eip ${SERVICE}"
+LAUNCHER="${SRC_DIR}/tools/vblank/bin/setpriv-sysnice"
+if [ -x "${LAUNCHER}" ] && getcap "${LAUNCHER}" | grep -q 'cap_sys_nice=p'; then
+	SERVICE_CMD=("${LAUNCHER}" --inh-caps +sys_nice --ambient-caps +sys_nice -- "${SERVICE}")
+	CAP_METHOD="ambient via ${LAUNCHER}"
+elif getcap "${SERVICE}" | grep -q 'cap_sys_nice=eip'; then
+	SERVICE_CMD=("${SERVICE}")
+	CAP_METHOD="file caps on ${SERVICE}"
+else
+	die "no CAP_SYS_NICE source; one-time fix: sudo setcap cap_sys_nice=p ${LAUNCHER}"
 fi
 
 # 3. Environment. Values already set by the caller win over env.sh.
@@ -78,6 +92,7 @@ export XRT_COMPOSITOR_VBLANK_LOG_DIR="${XRT_COMPOSITOR_VBLANK_LOG_DIR:-${RUN_DIR
 	echo "dirty: $(git -C "${SRC_DIR}" status --porcelain --untracked-files=no | wc -l) files"
 	echo "duration_s: ${DURATION}"
 	echo "client: ${CLIENT}"
+	echo "cap_sys_nice: ${CAP_METHOD}"
 	echo "--- env ---"
 	env | grep -E '^(XRT_|U_PACING_|LH_|STEAMVR_)' | sort
 } > "${RUN_DIR}/run-info.txt"
@@ -127,9 +142,9 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 # 4. Start the service and wait for its IPC socket.
-"${SERVICE}" > "${RUN_DIR}/service.log" 2>&1 &
+"${SERVICE_CMD[@]}" > "${RUN_DIR}/service.log" 2>&1 &
 SERVICE_PID=$!
-echo "service pid ${SERVICE_PID}, logs in ${RUN_DIR}"
+echo "service pid ${SERVICE_PID} (${CAP_METHOD}), logs in ${RUN_DIR}"
 
 for _ in $(seq 600); do
 	socket_is_listening && break
@@ -137,6 +152,14 @@ for _ in $(seq 600); do
 	sleep 0.1
 done
 socket_is_listening || die "service did not start listening within 60 s"
+
+# Verify the running service really holds CAP_SYS_NICE (bit 23) in CapEff.
+CAP_EFF="$(sed -n 's/^CapEff:[[:space:]]*//p' "/proc/${SERVICE_PID}/status")"
+if (((0x${CAP_EFF} >> 23) & 1)); then
+	echo "service CapEff=${CAP_EFF}: CAP_SYS_NICE present" | tee -a "${RUN_DIR}/run-info.txt"
+else
+	die "service CapEff=${CAP_EFF} lacks CAP_SYS_NICE; timing data would be invalid"
+fi
 
 # 5. Start the client against the dev runtime. Its stdin is a FIFO we hold
 #    open (fd 3): hello_xr quits on EOF/keypress, so /dev/null won't do.
