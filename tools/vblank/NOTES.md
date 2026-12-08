@@ -142,3 +142,73 @@ literal quote characters.
   freshly built binary. `run.sh` verifies `CapEff` bit 23 on the running service and refuses
   to collect otherwise. This deviates from CLAUDE.md's per-build `setcap` step (user asked for
   a better solution); the file-caps path is kept as a fallback.
+
+## Phase 1: instrumentation (2026-12-08), **result contradicts the diagnosis, stopped**
+
+### What is logged (`XRT_COMPOSITOR_VBLANK_LOG=1`, commit `bc5420d31`)
+- `frames.csv`: pacer predictions (now, wake, desired present + slop, predicted display +
+  period), the 4 timing points, CPU time before/after `vkQueuePresentKHR`, swapchain vblank
+  counter right after present, before/after `vkWaitForPresent2KHR`, the vblank time handed to
+  the pacer, GPU start/end.
+- `vblank.csv`: every FPO event (`vkRegisterDisplayEventEXT` back to back on a separate
+  SCHED_FIFO log thread, so the pacer's own vblank thread is untouched).
+- `meta.txt`: mode/swapchain facts. Lock-free per-thread rings, writer thread does the I/O.
+- The surface supports `VK_SURFACE_COUNTER_VBLANK_EXT`; the swapchain gets
+  `VkSwapchainCounterCreateInfoEXT` only when logging. Counter reads stay on the compositor
+  thread (present and present wait externally synchronize the swapchain).
+- Logs go to `<repo>/vblank-logs/<timestamp>/` (git-excluded) rather than
+  `~/Development/monado-vblank-logs/`, per the user's "stay in dir".
+
+### Index mode timings (EDID DisplayID Type I, `edid.py`)
+All modes: 686 MHz pixel clock, htotal 2960, line 4.3149 us; only the vertical front porch changes.
+
+| mode | vtotal | vblank lines | vblank | period |
+|---|---|---|---|---|
+| 120 Hz (in use) | 1931 | 331 | 1.428 ms | 8.332012 ms |
+| 144 Hz | 1612 | 12 | 0.052 ms | 6.944433 ms |
+| 90 Hz | 2575 | 975 | 4.207 ms | 11.110787 ms |
+| 80 Hz | 2897 | 1297 | 5.596 ms | 12.500175 ms |
+
+### Runs (hello_xr, profile env, 120 Hz, CAP_SYS_NICE, REALTIME queue)
+`20261208-013231`: 120 s, `COMP_TIME_FRACTION=90` (profile). `20261208-013532`: 60 s, `=20`
+(upstream default). First 5 s skipped.
+
+| | fraction 90 | fraction 20 |
+|---|---|---|
+| fitted FPO period | 8332128.3 ns | 8332134.0 ns |
+| error vs nominal 8332014 | -114 ns/frame | -120 ns/frame |
+| open-loop crossing time | 607 s | 579 s |
+| FPO fit residual p50/p99 | 6.1 / 33.9 us | 4.1 / 27.5 us |
+| pacer desired present vs FPO p50/p99 | -2.1 / +33 us | -2.9 / +28 us |
+| flip phase, earliest proxy p50 | 1.98 ms | 6.37 ms |
+| flip phase, wait-return proxy p50 | 3.05 ms | 6.70 ms |
+| slope (wait ret - earliest) vs phase | +0.006 | -0.159 |
+| tear rows (most flips) | 400-800 | 1400-1600 |
+| flips in vblank | 0.2-0.8% | 11-24% |
+| best case with a pure phase shift | 88.5-89.4% | 88.6-92.2% |
+| present_begin -> next FPO p50 | 7.10 ms | 2.67 ms |
+| `vkQueuePresentKHR` duration p50/p99/max | 0.69 / 2.61 / 5.94 ms | 0.71 / 2.98 / 6.67 ms |
+| tear row drift (unwrap fit) | -6 / -47 rows/s | +25 / +78 rows/s |
+
+Per-second medians of the flip phase wander within ~1 ms with no monotonic trend in either run;
+the unwrap-fit "drift" numbers are jitter, not a scroll.
+
+### Conclusions
+1. **Confirmed:** flips on the HMD head are not vblank-synced despite FIFO. Present wait returns
+   a short time after the present at any phase (slope ~0), never pinned to FPO.
+2. **Confirmed (causal):** the tear row follows the present phase. Changing only the
+   compositor wake phase moved the tear from rows 400-800 to rows 1400-1600.
+3. **Refuted:** "pacing runs open-loop from a nominal period". The existing vblank thread
+   re-anchors the fake pacer to FPO every frame; desired present sits within tens of us of
+   the real FPO grid for the whole run. The real period error (-114..-120 ns/frame, scanout
+   slightly slower than nominal) never accumulates.
+4. **Not reproduced:** a steadily scrolling tear. Envision's working build (`cdfc873`) has the
+   same anchoring, so an old build doesn't explain it either.
+5. The obstacle to "no tear" is **jitter, not drift**: even a perfect static phase shift puts
+   only ~89-92% of flips inside the 1.43 ms vblank at 120 Hz. The main jitter source is the
+   `vkQueuePresentKHR` call itself. At 144 Hz (52 us vblank) only the top-rows fallback is
+   possible; at 90 Hz the 4.2 ms window is far easier.
+6. Side finding: `COMP_TIME_FRACTION=90` costs ~4.4 ms latency vs the default and puts the
+   tear in the middle of the view.
+7. The swapchain vblank counter disagrees with the FPO grid on 2-3% of frame pairs; not
+   investigated yet.

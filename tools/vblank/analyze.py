@@ -82,6 +82,22 @@ def unwrap(phases, period):
 # --- loading -----------------------------------------------------------------
 
 
+def best_window(phases, period, width):
+    """Max fraction of circular phases inside any window of `width`, and its start phase."""
+    s = sorted(phases)
+    n = len(s)
+    doubled = s + [p + period for p in s]
+    best, best_start, j = 0, 0.0, 0
+    for i in range(n):
+        if j < i:
+            j = i
+        while j < i + n and doubled[j] < doubled[i] + width:
+            j += 1
+        if j - i > best:
+            best, best_start = j - i, s[i]
+    return best / n, best_start
+
+
 def load_meta(path):
     meta = {}
     with open(path) as f:
@@ -307,6 +323,10 @@ def analyze(run_dir, skip_s):
             in_vblank = sum(1 for p in phases if p >= active_ns)
             say(f"row drift {slope / mode.line_time_ns:+.2f} rows/s")
             say(f"flips in vblank (no tear): {in_vblank}/{len(phases)} = {100.0 * in_vblank / len(phases):.2f}%")
+            frac, start = best_window(phases, P, mode.vblank_ns)
+            shift = (active_ns - start) % P
+            say(f"best case with a pure phase shift: {100.0 * frac:.2f}% inside a {mode.vblank_ns / 1e3:.0f} us "
+                f"window (shift flips by {shift / 1e3:+.0f} us mod period)")
             rows_hit = [p / mode.line_time_ns for p in phases if p < active_ns]
             bins = [0] * 16
             for row in rows_hit:
